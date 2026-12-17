@@ -30,7 +30,6 @@ SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
 @bot.message_handler(commands=["start"])
 def start(message):
-    logger.info("START received")
     bot.reply_to(
         message,
         "नमस्ते! Royal Earning AI चालू है! 🤖\n"
@@ -40,18 +39,28 @@ def start(message):
 
 @bot.message_handler(commands=["help"])
 def help_command(message):
-    logger.info("HELP received")
     bot.reply_to(
         message,
         "Royal Earning AI Assistant तैयार है!\n"
         "/start - Start Bot\n"
-        "/help - Help"
+        "/help - Help\n"
+        "/deals - Affiliate Deals"
+    )
+
+
+@bot.message_handler(commands=["deals"])
+def deals_command(message):
+    bot.reply_to(
+        message,
+        "🛍️ Royal Earning AI - Deals Section\n\n"
+        "Flipkart और Myntra Affiliate Deals की सुविधा तैयार की जा रही है।\n\n"
+        "अभी लाइव ऑफर और Affiliate लिंक कनेक्ट नहीं हैं।\n"
+        "अगला कदम: Affiliate अकाउंट सेटअप करना।"
     )
 
 
 @bot.message_handler(func=lambda message: True)
 def reply(message):
-    logger.info("Message received")
     bot.reply_to(
         message,
         "आपका संदेश मिल गया! AI Assistant तैयार हो रहा है।"
@@ -79,9 +88,7 @@ def webhook():
 
     try:
         update = telebot.types.Update.de_json(data)
-        logger.info("Telegram update received")
         bot.process_new_updates([update])
-        logger.info("Telegram update processed")
         return jsonify({"ok": True})
     except Exception:
         logger.exception("Telegram update processing failed")
@@ -93,6 +100,3 @@ if BASE_URL.startswith("https://"):
         url=BASE_URL + WEBHOOK_PATH,
         secret_token=SECRET
     )
-    logger.info("Telegram webhook configured")
-else:
-    logger.warning("APP_URL or RENDER_EXTERNAL_URL missing")
