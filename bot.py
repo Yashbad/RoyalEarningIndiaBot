@@ -1,4 +1,3 @@
-
 import os
 import time
 import hmac
@@ -7,6 +6,7 @@ import base64
 import logging
 import requests
 import telebot
+import re
 
 from urllib.parse import urlencode
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -56,9 +56,13 @@ DEAL_CATEGORIES = {
 
 USER_MODES = {
     "wordpress": (
-        "एक पूरा SEO-friendly WordPress article लिखो। "
-        "Title, meta description, introduction, headings, "
-        "article, conclusion और FAQs शामिल करो।"
+        "एक मौलिक, उपयोगी और SEO-friendly WordPress article लिखो। "
+        "उत्तर केवल HTML body fragment में दो, Markdown या code fence नहीं। "
+        "सिर्फ h2, h3, p, ul, li और strong tags इस्तेमाल करो। "
+        "शुरुआत सीधे परिचय से करो; title और meta description body में मत डालो। "
+        "व्यावहारिक जानकारी, निष्कर्ष और 4 FAQs शामिल करो। "
+        "दूसरे लेख की भाषा कॉपी न करो, तथ्य या आंकड़े मत गढ़ो, "
+        "गारंटीड कमाई या झूठे दावे मत करो।"
     ),
     "instagram": (
         "Instagram Reel script बनाओ। Hook, scenes, "
@@ -257,6 +261,71 @@ def get_wp_connection(user_id):
     return rows[0] if rows else None
 
 
+def clean_wordpress_html(content):
+    """Convert Markdown text to basic HTML for WordPress."""
+    content = re.sub(
+        r"^\s*```(?:html|markdown)?\s*|\s*```\s*$",
+        "",
+        content.strip(),
+        flags=re.I
+    )
+
+    # AI ने पहले से HTML दिया है तो उसे जस का तस रखें।
+    if re.search(r"<(h[1-6]|p|ul|ol|li|div)\b", content, re.I):
+        return content
+
+    blocks = re.split(r"\n\s*\n", content)
+    output = []
+
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            continue
+
+        lines = block.splitlines()
+
+        if all(re.match(r"^\s*[-*]\s+", line) for line in lines):
+            items = []
+            for line in lines:
+                item = re.sub(r"^\s*[-*]\s+", "", line).strip()
+                item = re.sub(
+                    r"\*\*(.+?)\*\*", r"<strong>\1</strong>", item
+                )
+                items.append("<li>" + item + "</li>")
+            output.append("<ul>" + "".join(items) + "</ul>")
+            continue
+
+        converted = []
+        for line in lines:
+            line = line.strip()
+            heading = re.match(r"^(#{1,4})\s+(.+)$", line)
+
+            if heading:
+                level = min(len(heading.group(1)) + 1, 4)
+                converted.append(
+                    "<h" + str(level) + ">" +
+                    heading.group(2) +
+                    "</h" + str(level) + ">"
+                )
+            else:
+                line = re.sub(
+                    r"\*\*(.+?)\*\*", r"<strong>\1</strong>", line
+                )
+                line = re.sub(
+                    r"(?<!\*)\*([^*]+)\*(?!\*)",
+                    r"<em>\1</em>",
+                    line
+                )
+                converted.append(line)
+
+        if len(converted) == 1 and converted[0].startswith("<h"):
+            output.append(converted[0])
+        else:
+            output.append("<p>" + " ".join(converted) + "</p>")
+
+    return "\n".join(output)
+
+
 def create_wp_draft(user_id, title, content):
     connection = get_wp_connection(user_id)
     if not connection:
@@ -270,7 +339,7 @@ def create_wp_draft(user_id, title, content):
         },
         data={
             "title": title[:250],
-            "content": content,
+            "content": clean_wordpress_html(content),
             "status": "draft",
         },
         timeout=45,
@@ -518,7 +587,7 @@ def create_content(message, mode):
     )
     result = generate_ai(prompt)
 
-    if result.startswith("Gemini API Error") or result.startswith("Gemini अभी"):
+    if result.startswith(("Gemini", "AI ने कोई जवाब", "AI का जवाब")):
         bot.reply_to(message, result)
         return
 
@@ -603,103 +672,4 @@ def handle_content_approval(call):
         try:
             if not get_wp_connection(call.from_user.id):
                 bot.answer_callback_query(
-                    call.id, "पहले WordPress Connect करें।", show_alert=True
-                )
-                bot.send_message(
-                    call.message.chat.id,
-                    "पहले /wordpress_connect चलाकर WordPress जोड़ें।"
-                )
-                return
-
-            draft = create_wp_draft(
-                call.from_user.id,
-                item["topic"],
-                item["content"],
-            )
-            update_approval(approval_id, "approved")
-
-            draft_url = draft.get("URL") or draft.get("url") or ""
-            bot.answer_callback_query(call.id, "WordPress Draft बन गया!")
-            bot.send_message(
-                call.message.chat.id,
-                "✅ Article WordPress Draft में सेव हो गया!\n"
-                "यह Publish नहीं हुआ है.\n" + draft_url
-            )
-            return
-
-        except Exception:
-            logger.exception("WordPress draft creation failed")
-            bot.answer_callback_query(
-                call.id, "Draft नहीं बन पाया।", show_alert=True
-            )
-            bot.send_message(
-                call.message.chat.id,
-                "⚠️ WordPress Draft नहीं बन पाया। सेटिंग जाँचें।"
-            )
-            return
-
-    try:
-        update_approval(approval_id, "approved")
-    except Exception:
-        logger.exception("Could not approve content")
-        bot.answer_callback_query(call.id, "Database Error")
-        return
-
-    bot.answer_callback_query(call.id, "Content approved!")
-    bot.send_message(
-        call.message.chat.id,
-        "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
-    )
-
-
-@bot.message_handler(commands=["wordpress"])
-def wordpress_command(message):
-    start_content(message, "wordpress")
-
-
-@bot.message_handler(commands=["instagram"])
-def instagram_command(message):
-    start_content(message, "instagram")
-
-
-@bot.message_handler(commands=["youtube"])
-def youtube_command(message):
-    start_content(message, "youtube")
-
-
-@bot.message_handler(func=lambda message: True)
-def reply(message):
-    bot.reply_to(message, "Commands देखने के लिए /help लिखें।")
-
-
-@app.get("/")
-def home():
-    return jsonify({"status": "ok", "bot": "Royal Earning AI"})
-
-
-@app.post(WEBHOOK_PATH)
-def webhook():
-    supplied = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
-    )
-    if not hmac.compare_digest(supplied, SECRET):
-        abort(403)
-
-    data = request.get_json(silent=True)
-    if data is None:
-        abort(400)
-
-    try:
-        update = telebot.types.Update.de_json(data)
-        bot.process_new_updates([update])
-        return jsonify({"ok": True})
-    except Exception:
-        logger.exception("Telegram update failed")
-        return jsonify({"ok": False}), 500
-
-
-if BASE_URL.startswith("https://"):
-    bot.set_webhook(
-        url=BASE_URL + WEBHOOK_PATH,
-        secret_token=SECRET,
-    )
+                    call.id, "पहले WordPress Connect करें।", s
