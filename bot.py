@@ -5,6 +5,7 @@ import hmac
 import logging
 import requests
 import telebot
+
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask, request, jsonify, abort
 
@@ -13,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_MODEL = os.environ.get(
+    "GEMINI_MODEL", "gemini-3.5-flash-lite"
+)
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
@@ -37,19 +41,32 @@ DEAL_CATEGORIES = {
 }
 
 USER_MODES = {
-    "wordpress": "एक SEO-friendly हिंदी और अंग्रेजी WordPress article लिखो। Title, headings, introduction, पूरा article, FAQs और meta description शामिल करो।",
-    "instagram": "एक आकर्षक Instagram Reel script बनाओ। Hook, scene-by-scene script, Hindi-English caption और relevant hashtags शामिल करो।",
-    "youtube": "एक पूरी YouTube video script बनाओ। शुरुआत का hook, introduction, मुख्य भाग, ending, title और description शामिल करो।",
+    "wordpress": (
+        "एक पूरा SEO-friendly हिंदी और English WordPress article लिखो। "
+        "इसमें SEO title, meta description, introduction, headings, "
+        "पूरा article, conclusion और FAQs शामिल करो।"
+    ),
+    "instagram": (
+        "एक शानदार Instagram Reel तैयार करो। "
+        "इसमें शुरुआत का hook, scene-by-scene video script, "
+        "Hindi-English caption, CTA और relevant hashtags शामिल करो।"
+    ),
+    "youtube": (
+        "एक पूरी YouTube video script लिखो। "
+        "इसमें आकर्षक title, opening hook, introduction, "
+        "मुख्य script, conclusion और video description शामिल करो।"
+    ),
 }
 
 
 def generate_ai(prompt):
     if not GEMINI_KEY:
-        return "AI API Key सेट नहीं है। Admin से संपर्क करें।"
+        return "Gemini API Key उपलब्ध नहीं है। Admin से संपर्क करें।"
 
     url = (
-        "https://generativelanguage.googleapis.com/v1beta/"
-        "models/gemini-2.5-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL
+        + ":generateContent"
     )
 
     try:
@@ -60,33 +77,70 @@ def generate_ai(prompt):
                 "Content-Type": "application/json"
             },
             json={
-                "contents": [{
-                    "parts": [{"text": prompt}]
-                }]
+                "contents": [
+                    {
+                        "parts": [{"text": prompt}]
+                    }
+                ],
+                "generationConfig": {
+                    "temperature": 0.7,
+                    "maxOutputTokens": 4096
+                }
             },
-            timeout=60
+            timeout=90
         )
 
         if response.status_code != 200:
-            logger.error("Gemini API error: %s", response.text[:1000])
+            try:
+                error_data = response.json()
+                error_message = error_data.get(
+                    "error", {}
+                ).get("message", "Unknown API error")
+            except ValueError:
+                error_message = "Unknown API error"
+
+            logger.error(
+                "Gemini HTTP %s: %s",
+                response.status_code,
+                error_message[:1000]
+            )
+
             return (
-                "AI अभी जवाब नहीं दे पाया। "
-                "थोड़ी देर बाद फिर कोशिश करें।"
+                "Gemini AI Error (HTTP "
+                + str(response.status_code)
+                + "). कृपया Admin से संपर्क करें।"
             )
 
         data = response.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        candidates = data.get("candidates", [])
+
+        if not candidates:
+            return "AI ने अभी कोई जवाब नहीं दिया। दोबारा कोशिश करें।"
+
+        parts = candidates[0].get("content", {}).get("parts", [])
+        answer = "\n".join(
+            part.get("text", "")
+            for part in parts
+            if part.get("text")
+        )
+
+        return answer or "AI का जवाब खाली आया। दोबारा कोशिश करें।"
+
+    except requests.Timeout:
+        logger.error("Gemini request timed out")
+        return "AI को जवाब देने में समय लग रहा है। दोबारा कोशिश करें।"
 
     except Exception:
-        logger.exception("AI generation failed")
-        return "तकनीकी समस्या आई है। कृपया फिर कोशिश करें।"
+        logger.exception("Gemini generation failed")
+        return "तकनीकी समस्या आई है। कृपया बाद में कोशिश करें।"
 
 
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.reply_to(
         message,
-        "नमस्ते! Royal Earning AI चालू है! 🤖\n"
+        "नमस्ते! Royal Earning AI चालू है! 🤖\n\n"
+        "AI Content के लिए /wordpress, /instagram या /youtube लिखें।\n"
         "मदद के लिए /help लिखें।"
     )
 
@@ -121,8 +175,8 @@ def deals_command(message):
         message.chat.id,
         "🛍️ Royal Earning AI - Product Deals\n\n"
         "अपनी पसंद की category चुनें।\n\n"
-        "Flipkart और Myntra approvals pending हैं। "
-        "अभी verified live offers उपलब्ध नहीं हैं।",
+        "Flipkart और Myntra affiliate approvals pending हैं। "
+        "अभी verified live offers या खरीदने वाले links उपलब्ध नहीं हैं।",
         reply_markup=keyboard
     )
 
@@ -135,31 +189,41 @@ def show_category(call):
     title = DEAL_CATEGORIES.get(category)
 
     if not title:
-        bot.answer_callback_query(call.id, "Category उपलब्ध नहीं है।")
+        bot.answer_callback_query(
+            call.id,
+            "Category उपलब्ध नहीं है।"
+        )
         return
 
     bot.answer_callback_query(call.id)
+
     bot.send_message(
         call.message.chat.id,
         f"{title}\n\n"
         "अभी कोई verified live offer उपलब्ध नहीं है। "
-        "Approval के बाद असली product और affiliate links जोड़े जाएँगे।"
+        "Affiliate approval के बाद असली products और links जोड़े जाएँगे।"
     )
 
 
 def start_content(message, mode):
-    bot.reply_to(
+    sent = bot.reply_to(
         message,
-        "अपना Topic भेजिए। उदाहरण: Online earning tips"
+        "अपना Topic भेजिए।\n"
+        "उदाहरण: Online earning tips"
     )
+
     bot.register_next_step_handler(
-        message,
+        sent,
         create_content,
         mode
     )
 
 
 def create_content(message, mode):
+    if not message.text:
+        bot.reply_to(message, "कृपया Text में Topic भेजें।")
+        return
+
     topic = message.text.strip()
 
     if not topic or topic.startswith("/"):
@@ -170,17 +234,20 @@ def create_content(message, mode):
 
     prompt = (
         USER_MODES[mode]
-        + "\nभाषा: सरल हिंदी और English.\n"
-        + "सटीक, उपयोगी और original content लिखो। "
-        + "झूठे तथ्य या कमाई की गारंटी मत देना।\n"
-        + "Topic: " + topic
+        + "\nभाषा सरल हिंदी और English रखो। "
+        + "Original, उपयोगी और स्पष्ट content लिखो। "
+        + "झूठे तथ्य और कमाई की गारंटी मत देना।\n"
+        + "Topic: "
+        + topic
     )
 
     result = generate_ai(prompt)
 
-    # Telegram message limit से बचने के लिए भागों में भेजें।
     for i in range(0, len(result), 4000):
-        bot.send_message(message.chat.id, result[i:i + 4000])
+        bot.send_message(
+            message.chat.id,
+            result[i:i + 4000]
+        )
 
 
 @bot.message_handler(commands=["wordpress"])
@@ -202,6 +269,7 @@ def youtube_command(message):
 def reply(message):
     bot.reply_to(
         message,
+        "आपका संदेश मिल गया! 🤖\n"
         "Commands देखने के लिए /help लिखें।"
     )
 
@@ -224,6 +292,7 @@ def webhook():
         abort(403)
 
     data = request.get_json(silent=True)
+
     if data is None:
         abort(400)
 
@@ -231,6 +300,7 @@ def webhook():
         update = telebot.types.Update.de_json(data)
         bot.process_new_updates([update])
         return jsonify({"ok": True})
+
     except Exception:
         logger.exception("Telegram update failed")
         return jsonify({"ok": False}), 500
