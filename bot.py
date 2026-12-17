@@ -1,5 +1,7 @@
 
 import os
+import time
+import random
 import hashlib
 import hmac
 import logging
@@ -42,26 +44,24 @@ DEAL_CATEGORIES = {
 
 USER_MODES = {
     "wordpress": (
-        "एक पूरा SEO-friendly हिंदी और English WordPress article लिखो। "
-        "इसमें SEO title, meta description, introduction, headings, "
-        "पूरा article, conclusion और FAQs शामिल करो।"
+        "पूरा SEO-friendly WordPress article लिखो। "
+        "Title, meta description, introduction, headings, "
+        "article, conclusion और FAQs शामिल करो।"
     ),
     "instagram": (
-        "एक शानदार Instagram Reel तैयार करो। "
-        "इसमें शुरुआत का hook, scene-by-scene video script, "
-        "Hindi-English caption, CTA और relevant hashtags शामिल करो।"
+        "Instagram Reel बनाओ। Hook, scene-by-scene script, "
+        "Hindi-English caption, CTA और hashtags शामिल करो।"
     ),
     "youtube": (
-        "एक पूरी YouTube video script लिखो। "
-        "इसमें आकर्षक title, opening hook, introduction, "
-        "मुख्य script, conclusion और video description शामिल करो।"
+        "पूरी YouTube video script लिखो। Title, opening hook, "
+        "introduction, main script, conclusion और description शामिल करो।"
     ),
 }
 
 
 def generate_ai(prompt):
     if not GEMINI_KEY:
-        return "Gemini API Key उपलब्ध नहीं है। Admin से संपर्क करें।"
+        return "Gemini API Key उपलब्ध नहीं है।"
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -69,28 +69,56 @@ def generate_ai(prompt):
         + ":generateContent"
     )
 
-    try:
-        response = requests.post(
-            url,
-            headers={
-                "x-goog-api-key": GEMINI_KEY,
-                "Content-Type": "application/json"
-            },
-            json={
-                "contents": [
-                    {
-                        "parts": [{"text": prompt}]
-                    }
-                ],
-                "generationConfig": {
-                    "temperature": 0.7,
-                    "maxOutputTokens": 4096
-                }
-            },
-            timeout=90
-        )
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.7,
+            "maxOutputTokens": 4096
+        }
+    }
 
-        if response.status_code != 200:
+    for attempt in range(4):
+        try:
+            response = requests.post(
+                url,
+                headers={
+                    "x-goog-api-key": GEMINI_KEY,
+                    "Content-Type": "application/json"
+                },
+                json=payload,
+                timeout=90
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                candidates = data.get("candidates", [])
+
+                if not candidates:
+                    return "AI ने कोई जवाब नहीं दिया। दोबारा कोशिश करें।"
+
+                parts = candidates[0].get(
+                    "content", {}
+                ).get("parts", [])
+
+                answer = "\n".join(
+                    part.get("text", "")
+                    for part in parts
+                    if part.get("text")
+                )
+
+                return answer or "AI का जवाब खाली आया।"
+
+            if response.status_code in (429, 500, 502, 503, 504):
+                logger.warning(
+                    "Gemini temporary HTTP %s, attempt %s/4",
+                    response.status_code, attempt + 1
+                )
+
+                if attempt < 3:
+                    delay = min(30, 2 ** (attempt + 1))
+                    time.sleep(delay + random.uniform(0, 1))
+                    continue
+
             try:
                 error_data = response.json()
                 error_message = error_data.get(
@@ -101,46 +129,35 @@ def generate_ai(prompt):
 
             logger.error(
                 "Gemini HTTP %s: %s",
-                response.status_code,
-                error_message[:1000]
+                response.status_code, error_message[:500]
             )
 
             return (
-                "Gemini AI Error (HTTP "
+                "Gemini API Error (HTTP "
                 + str(response.status_code)
-                + "). कृपया Admin से संपर्क करें।"
+                + "). कृपया थोड़ी देर बाद कोशिश करें।"
             )
 
-        data = response.json()
-        candidates = data.get("candidates", [])
+        except requests.RequestException:
+            logger.exception(
+                "Gemini connection error, attempt %s/4",
+                attempt + 1
+            )
 
-        if not candidates:
-            return "AI ने अभी कोई जवाब नहीं दिया। दोबारा कोशिश करें।"
+            if attempt < 3:
+                time.sleep(2 ** (attempt + 1))
+                continue
 
-        parts = candidates[0].get("content", {}).get("parts", [])
-        answer = "\n".join(
-            part.get("text", "")
-            for part in parts
-            if part.get("text")
-        )
+            return "Gemini से कनेक्शन नहीं हो पाया। बाद में कोशिश करें।"
 
-        return answer or "AI का जवाब खाली आया। दोबारा कोशिश करें।"
-
-    except requests.Timeout:
-        logger.error("Gemini request timed out")
-        return "AI को जवाब देने में समय लग रहा है। दोबारा कोशिश करें।"
-
-    except Exception:
-        logger.exception("Gemini generation failed")
-        return "तकनीकी समस्या आई है। कृपया बाद में कोशिश करें।"
+    return "AI अभी उपलब्ध नहीं है। थोड़ी देर बाद कोशिश करें।"
 
 
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.reply_to(
         message,
-        "नमस्ते! Royal Earning AI चालू है! 🤖\n\n"
-        "AI Content के लिए /wordpress, /instagram या /youtube लिखें।\n"
+        "नमस्ते! Royal Earning AI चालू है! 🤖\n"
         "मदद के लिए /help लिखें।"
     )
 
@@ -166,8 +183,7 @@ def deals_command(message):
     for key, title in DEAL_CATEGORIES.items():
         keyboard.add(
             InlineKeyboardButton(
-                title,
-                callback_data=f"deal_{key}"
+                title, callback_data=f"deal_{key}"
             )
         )
 
@@ -175,8 +191,8 @@ def deals_command(message):
         message.chat.id,
         "🛍️ Royal Earning AI - Product Deals\n\n"
         "अपनी पसंद की category चुनें।\n\n"
-        "Flipkart और Myntra affiliate approvals pending हैं। "
-        "अभी verified live offers या खरीदने वाले links उपलब्ध नहीं हैं।",
+        "Flipkart और Myntra approvals pending हैं। "
+        "अभी verified live offers उपलब्ध नहीं हैं।",
         reply_markup=keyboard
     )
 
@@ -189,10 +205,7 @@ def show_category(call):
     title = DEAL_CATEGORIES.get(category)
 
     if not title:
-        bot.answer_callback_query(
-            call.id,
-            "Category उपलब्ध नहीं है।"
-        )
+        bot.answer_callback_query(call.id, "Category उपलब्ध नहीं है।")
         return
 
     bot.answer_callback_query(call.id)
@@ -201,22 +214,16 @@ def show_category(call):
         call.message.chat.id,
         f"{title}\n\n"
         "अभी कोई verified live offer उपलब्ध नहीं है। "
-        "Affiliate approval के बाद असली products और links जोड़े जाएँगे।"
+        "Approval के बाद असली products और links जोड़े जाएँगे।"
     )
 
 
 def start_content(message, mode):
     sent = bot.reply_to(
         message,
-        "अपना Topic भेजिए।\n"
-        "उदाहरण: Online earning tips"
+        "अपना Topic भेजिए।\nउदाहरण: Online earning tips"
     )
-
-    bot.register_next_step_handler(
-        sent,
-        create_content,
-        mode
-    )
+    bot.register_next_step_handler(sent, create_content, mode)
 
 
 def create_content(message, mode):
@@ -234,20 +241,15 @@ def create_content(message, mode):
 
     prompt = (
         USER_MODES[mode]
-        + "\nभाषा सरल हिंदी और English रखो। "
-        + "Original, उपयोगी और स्पष्ट content लिखो। "
-        + "झूठे तथ्य और कमाई की गारंटी मत देना।\n"
-        + "Topic: "
+        + "\nसरल हिंदी और English में original, उपयोगी content लिखो। "
+        + "झूठे तथ्य या कमाई की गारंटी मत देना।\nTopic: "
         + topic
     )
 
     result = generate_ai(prompt)
 
     for i in range(0, len(result), 4000):
-        bot.send_message(
-            message.chat.id,
-            result[i:i + 4000]
-        )
+        bot.send_message(message.chat.id, result[i:i + 4000])
 
 
 @bot.message_handler(commands=["wordpress"])
@@ -269,7 +271,6 @@ def youtube_command(message):
 def reply(message):
     bot.reply_to(
         message,
-        "आपका संदेश मिल गया! 🤖\n"
         "Commands देखने के लिए /help लिखें।"
     )
 
