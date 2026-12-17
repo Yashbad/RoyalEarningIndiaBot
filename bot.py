@@ -16,12 +16,16 @@ logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = os.environ.get(
-    "GEMINI_MODEL", "gemini-3.5-flash-lite"
-)
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise RuntimeError("Supabase environment variables are missing")
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 app = Flask(__name__)
@@ -35,8 +39,7 @@ BASE_URL = (
 WEBHOOK_PATH = "/telegram-webhook"
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
-# Pending approvals are stored in memory.
-pending_approvals = {}
+TABLE_URL = SUPABASE_URL + "/rest/v1/approval"
 
 DEAL_CATEGORIES = {
     "fashion": "👕 Fashion & Clothing",
@@ -49,8 +52,7 @@ USER_MODES = {
     "wordpress": (
         "पूरा SEO-friendly WordPress article लिखो। "
         "Title, meta description, introduction, headings, "
-        "article, conclusion और FAQs शामिल करो। "
-        "वर्तमान वर्ष 2026 का उपयोग करो।"
+        "article, conclusion और FAQs शामिल करो।"
     ),
     "instagram": (
         "Instagram Reel बनाओ। Hook, scene-by-scene script, "
@@ -61,6 +63,75 @@ USER_MODES = {
         "introduction, main script, conclusion और description शामिल करो।"
     ),
 }
+
+
+def db_headers(prefer=None):
+    headers = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": "Bearer " + SUPABASE_KEY,
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def save_approval(user_id, chat_id, mode, topic, content):
+    payload = {
+        "telegram_user_id": user_id,
+        "chat_id": chat_id,
+        "platform": mode,
+        "topic": topic,
+        "content": content,
+        "status": "pending",
+    }
+
+    response = requests.post(
+        TABLE_URL,
+        headers=db_headers("return=representation"),
+        json=payload,
+        timeout=30,
+    )
+    response.raise_for_status()
+
+    rows = response.json()
+    if not rows:
+        raise RuntimeError("Approval ID not returned")
+
+    return str(rows[0]["id"])
+
+
+def get_approval(approval_id):
+    response = requests.get(
+        TABLE_URL,
+        headers=db_headers(),
+        params={
+            "id": "eq." + approval_id,
+            "select": "*",
+            "limit": "1",
+        },
+        timeout=20,
+    )
+    response.raise_for_status()
+
+    rows = response.json()
+    return rows[0] if rows else None
+
+
+def update_approval(approval_id, status):
+    response = requests.patch(
+        TABLE_URL,
+        headers=db_headers("return=minimal"),
+        params={"id": "eq." + approval_id},
+        json={
+            "status": status,
+            "updated_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+            ),
+        },
+        timeout=20,
+    )
+    response.raise_for_status()
 
 
 def generate_ai(prompt):
@@ -77,8 +148,8 @@ def generate_ai(prompt):
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
             "temperature": 0.7,
-            "maxOutputTokens": 4096
-        }
+            "maxOutputTokens": 4096,
+        },
     }
 
     for attempt in range(4):
@@ -87,10 +158,10 @@ def generate_ai(prompt):
                 url,
                 headers={
                     "x-goog-api-key": GEMINI_KEY,
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
                 },
                 json=payload,
-                timeout=90
+                timeout=90,
             )
 
             if response.status_code == 200:
@@ -109,42 +180,25 @@ def generate_ai(prompt):
                     for part in parts
                     if part.get("text")
                 )
-
                 return answer or "AI का जवाब खाली आया।"
 
             if response.status_code in (429, 500, 502, 503, 504):
-                logger.warning(
-                    "Gemini HTTP %s, attempt %s/4",
-                    response.status_code, attempt + 1
-                )
-
                 if attempt < 3:
-                    delay = min(30, 2 ** (attempt + 1))
-                    time.sleep(delay + random.uniform(0, 1))
+                    time.sleep(min(30, 2 ** (attempt + 1)))
                     continue
 
-            try:
-                error_message = response.json().get(
-                    "error", {}
-                ).get("message", "Unknown API error")
-            except ValueError:
-                error_message = "Unknown API error"
-
-            logger.error("Gemini error: %s", error_message[:500])
-
-            return (
-                "Gemini API Error (HTTP "
-                + str(response.status_code)
-                + "). थोड़ी देर बाद कोशिश करें।"
+            logger.error(
+                "Gemini API error HTTP %s: %s",
+                response.status_code,
+                response.text[:500],
             )
+            return "Gemini API Error. थोड़ी देर बाद कोशिश करें।"
 
         except requests.RequestException:
             logger.exception("Gemini connection error")
-
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
                 continue
-
             return "Gemini से कनेक्शन नहीं हो पाया।"
 
     return "AI अभी उपलब्ध नहीं है।"
@@ -166,11 +220,35 @@ def help_command(message):
         "🤖 Royal Earning AI Commands\n\n"
         "/start - Bot शुरू करें\n"
         "/help - मदद\n"
+        "/status - Bot और Database स्थिति\n"
         "/deals - Product categories\n"
         "/wordpress - AI Article\n"
         "/instagram - AI Reel Script\n"
         "/youtube - AI Video Script\n"
         "/approval - Approval की जानकारी"
+    )
+
+
+@bot.message_handler(commands=["status"])
+def status_command(message):
+    try:
+        response = requests.get(
+            TABLE_URL,
+            headers=db_headers(),
+            params={"select": "id", "limit": "1"},
+            timeout=15,
+        )
+        response.raise_for_status()
+        db_status = "Connected ✅"
+    except Exception:
+        logger.exception("Supabase status check failed")
+        db_status = "Not connected ❌"
+
+    bot.reply_to(
+        message,
+        "🤖 Royal Earning AI\n"
+        "Bot: Running ✅\n"
+        "Database: " + db_status
     )
 
 
@@ -180,7 +258,7 @@ def approval_command(message):
         message,
         "✅ Approval System चालू है।\n\n"
         "AI Content के साथ Approve और Reject बटन आएँगे।\n"
-        "Approve करने से सिर्फ मंजूरी दर्ज होगी। "
+        "Approval Database में सुरक्षित होगा।\n"
         "अभी Content कहीं Publish नहीं होगा।"
     )
 
@@ -192,7 +270,7 @@ def deals_command(message):
     for key, title in DEAL_CATEGORIES.items():
         keyboard.add(
             InlineKeyboardButton(
-                title, callback_data=f"deal_{key}"
+                title, callback_data="deal_" + key
             )
         )
 
@@ -202,7 +280,7 @@ def deals_command(message):
         "अपनी पसंद की category चुनें।\n\n"
         "Flipkart और Myntra approvals pending हैं। "
         "अभी verified live offers उपलब्ध नहीं हैं।",
-        reply_markup=keyboard
+        reply_markup=keyboard,
     )
 
 
@@ -214,15 +292,15 @@ def show_category(call):
     title = DEAL_CATEGORIES.get(category)
 
     if not title:
-        bot.answer_callback_query(call.id, "Category उपलब्ध नहीं है।")
+        bot.answer_callback_query(
+            call.id, "Category उपलब्ध नहीं है।"
+        )
         return
 
     bot.answer_callback_query(call.id)
     bot.send_message(
         call.message.chat.id,
-        f"{title}\n\n"
-        "अभी कोई verified live offer उपलब्ध नहीं है। "
-        "Approval के बाद असली products और links जोड़े जाएँगे।"
+        title + "\n\nअभी कोई verified live offer उपलब्ध नहीं है।"
     )
 
 
@@ -256,26 +334,37 @@ def create_content(message, mode):
 
     result = generate_ai(prompt)
 
-    approval_id = hashlib.sha256(
-        f"{message.chat.id}:{message.message_id}:{time.time()}".encode()
-    ).hexdigest()[:12]
+    if result.startswith("Gemini API Error") or result.startswith("Gemini से"):
+        bot.reply_to(message, result)
+        return
 
-    pending_approvals[approval_id] = {
-        "user_id": message.from_user.id,
-        "status": "pending",
-        "mode": mode
-    }
+    try:
+        approval_id = save_approval(
+            message.from_user.id,
+            message.chat.id,
+            mode,
+            topic,
+            result,
+        )
+    except Exception:
+        logger.exception("Could not save approval")
+        bot.reply_to(
+            message,
+            "⚠️ Content Database में सेव नहीं हो पाया। "
+            "कृपया बाद में कोशिश करें।"
+        )
+        return
 
     keyboard = InlineKeyboardMarkup(row_width=2)
     keyboard.add(
         InlineKeyboardButton(
             "✅ Approve",
-            callback_data=f"approve_{approval_id}"
+            callback_data="approve_" + approval_id,
         ),
         InlineKeyboardButton(
             "❌ Reject",
-            callback_data=f"reject_{approval_id}"
-        )
+            callback_data="reject_" + approval_id,
+        ),
     )
 
     chunks = [
@@ -288,7 +377,7 @@ def create_content(message, mode):
         bot.send_message(
             message.chat.id,
             chunk,
-            reply_markup=markup
+            reply_markup=markup,
         )
 
     bot.send_message(
@@ -306,43 +395,63 @@ def create_content(message, mode):
 )
 def handle_content_approval(call):
     action, approval_id = call.data.split("_", 1)
-    item = pending_approvals.get(approval_id)
 
-    if not item:
+    try:
+        item = get_approval(approval_id)
+    except Exception:
+        logger.exception("Could not read approval")
         bot.answer_callback_query(
             call.id,
-            "Approval उपलब्ध नहीं है या Bot Restart हुआ है।"
+            "Database से संपर्क नहीं हो पाया।",
+            show_alert=True,
         )
         return
 
-    if call.from_user.id != item["user_id"]:
+    if not item:
+        bot.answer_callback_query(
+            call.id, "Approval नहीं मिला।"
+        )
+        return
+
+    if call.from_user.id != item["telegram_user_id"]:
         bot.answer_callback_query(
             call.id,
             "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
-            show_alert=True
+            show_alert=True,
         )
         return
 
     if item["status"] != "pending":
         bot.answer_callback_query(
             call.id,
-            "इस Content पर पहले ही निर्णय हो चुका है।"
+            "इस Content पर पहले ही निर्णय हो चुका है।",
+        )
+        return
+
+    new_status = "approved" if action == "approve" else "rejected"
+
+    try:
+        update_approval(approval_id, new_status)
+    except Exception:
+        logger.exception("Could not update approval")
+        bot.answer_callback_query(
+            call.id,
+            "Database में फैसला सेव नहीं हुआ।",
+            show_alert=True,
         )
         return
 
     if action == "approve":
-        item["status"] = "approved"
         bot.answer_callback_query(call.id, "Content approved!")
         bot.send_message(
             call.message.chat.id,
-            "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
+            "✅ Content Approved!\nअभी Publish नहीं किया गया है।",
         )
     else:
-        item["status"] = "rejected"
         bot.answer_callback_query(call.id, "Content rejected.")
         bot.send_message(
             call.message.chat.id,
-            "❌ Content Reject कर दिया गया है।"
+            "❌ Content Reject कर दिया गया है।",
         )
 
 
@@ -373,7 +482,7 @@ def reply(message):
 def home():
     return jsonify({
         "status": "ok",
-        "bot": "Royal Earning AI"
+        "bot": "Royal Earning AI",
     })
 
 
@@ -395,7 +504,6 @@ def webhook():
         update = telebot.types.Update.de_json(data)
         bot.process_new_updates([update])
         return jsonify({"ok": True})
-
     except Exception:
         logger.exception("Telegram update failed")
         return jsonify({"ok": False}), 500
@@ -404,5 +512,5 @@ def webhook():
 if BASE_URL.startswith("https://"):
     bot.set_webhook(
         url=BASE_URL + WEBHOOK_PATH,
-        secret_token=SECRET
+        secret_token=SECRET,
     )
