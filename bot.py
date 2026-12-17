@@ -1,10 +1,9 @@
 
 import os
 import time
-import json
-import base64
 import hmac
 import hashlib
+import base64
 import logging
 import requests
 import telebot
@@ -18,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -145,6 +144,7 @@ def generate_ai(prompt):
         "https://generativelanguage.googleapis.com/v1beta/models/"
         + GEMINI_MODEL + ":generateContent"
     )
+
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -153,29 +153,75 @@ def generate_ai(prompt):
         },
     }
 
-    try:
-        response = requests.post(
-            url,
-            headers={
-                "x-goog-api-key": GEMINI_KEY,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=90,
-        )
-        response.raise_for_status()
-        data = response.json()
-        candidates = data.get("candidates", [])
-        if not candidates:
-            return "AI ने कोई जवाब नहीं दिया।"
-        parts = candidates[0].get("content", {}).get("parts", [])
-        answer = "\n".join(
-            p.get("text", "") for p in parts if p.get("text")
-        )
-        return answer or "AI का जवाब खाली आया।"
-    except requests.RequestException:
-        logger.exception("Gemini API error")
-        return "Gemini API Error. थोड़ी देर बाद कोशिश करें।"
+    for attempt in range(4):
+        try:
+            response = requests.post(
+                url,
+                headers={
+                    "x-goog-api-key": GEMINI_KEY,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=90,
+            )
+
+            if response.status_code == 200:
+                data = response.json()
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    return "AI ने कोई जवाब नहीं दिया।"
+
+                parts = candidates[0].get(
+                    "content", {}
+                ).get("parts", [])
+
+                answer = "\n".join(
+                    part.get("text", "")
+                    for part in parts
+                    if part.get("text")
+                )
+                return answer or "AI का जवाब खाली आया।"
+
+            if response.status_code in (429, 500, 502, 503, 504):
+                logger.warning(
+                    "Gemini temporary error HTTP %s, attempt %s",
+                    response.status_code, attempt + 1
+                )
+                if attempt < 3:
+                    try:
+                        wait = float(
+                            response.headers.get("Retry-After", "0")
+                        )
+                    except (ValueError, TypeError):
+                        wait = 0
+
+                    if wait <= 0:
+                        wait = 2 ** (attempt + 1)
+
+                    time.sleep(min(wait, 30))
+                    continue
+
+            logger.error(
+                "Gemini API error HTTP %s: %s",
+                response.status_code,
+                response.text[:500],
+            )
+
+            if response.status_code == 503:
+                return "Gemini अभी व्यस्त है। थोड़ी देर बाद कोशिश करें।"
+            if response.status_code == 429:
+                return "Gemini की उपयोग सीमा पूरी हुई है। बाद में कोशिश करें।"
+
+            return "Gemini API Error. कृपया बाद में कोशिश करें।"
+
+        except requests.RequestException:
+            logger.exception("Gemini connection error")
+            if attempt < 3:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            return "Gemini से कनेक्शन नहीं हो पाया।"
+
+    return "Gemini अभी उपलब्ध नहीं है।"
 
 
 def save_wp_connection(user_id, access_token, blog_id):
@@ -216,14 +262,11 @@ def create_wp_draft(user_id, title, content):
     if not connection:
         raise RuntimeError("WORDPRESS_NOT_CONNECTED")
 
-    blog_id = connection["blog_id"]
-    access_token = connection["access_token"]
-
     response = requests.post(
         "https://public-api.wordpress.com/rest/v1.1/sites/"
-        + str(blog_id) + "/posts/new",
+        + str(connection["blog_id"]) + "/posts/new",
         headers={
-            "Authorization": "Bearer " + access_token,
+            "Authorization": "Bearer " + connection["access_token"],
         },
         data={
             "title": title[:250],
@@ -333,11 +376,9 @@ def wordpress_connect(message):
         return
 
     state = make_state(message.from_user.id)
-    redirect_uri = BASE_URL + WP_CALLBACK
-
     params = {
         "client_id": WP_CLIENT_ID,
-        "redirect_uri": redirect_uri,
+        "redirect_uri": BASE_URL + WP_CALLBACK,
         "response_type": "code",
         "blog": WP_SITE,
         "scope": "global",
@@ -347,12 +388,10 @@ def wordpress_connect(message):
         "https://public-api.wordpress.com/oauth2/authorize?"
         + urlencode(params)
     )
-
     bot.reply_to(
         message,
         "WordPress जोड़ने के लिए नीचे का लिंक खोलें।\n"
-        "अपने WordPress account में अनुमति दें:\n\n"
-        + auth_url
+        "अपने WordPress account में अनुमति दें:\n\n" + auth_url
     )
 
 
@@ -363,9 +402,7 @@ def wordpress_callback():
     user_id = read_state(state or "")
 
     if not code or not user_id:
-        return "Connection failed. Please return to Telegram and try again.", 400
-
-    redirect_uri = BASE_URL + WP_CALLBACK
+        return "Connection failed. Return to Telegram and try again.", 400
 
     try:
         response = requests.post(
@@ -373,18 +410,16 @@ def wordpress_callback():
             data={
                 "client_id": WP_CLIENT_ID,
                 "client_secret": WP_CLIENT_SECRET,
-                "redirect_uri": redirect_uri,
+                "redirect_uri": BASE_URL + WP_CALLBACK,
                 "grant_type": "authorization_code",
                 "code": code,
             },
             timeout=30,
         )
         response.raise_for_status()
-        token_data = response.json()
-        access_token = token_data.get("access_token")
-
+        access_token = response.json().get("access_token")
         if not access_token:
-            raise RuntimeError("WordPress did not return an access token")
+            raise RuntimeError("WordPress access token missing")
 
         sites_response = requests.get(
             "https://public-api.wordpress.com/rest/v1.1/me/sites",
@@ -392,17 +427,19 @@ def wordpress_callback():
             timeout=30,
         )
         sites_response.raise_for_status()
-        sites = sites_response.json().get("sites", [])
 
+        sites = sites_response.json().get("sites", [])
         target = None
         for site in sites:
-            url = (site.get("URL") or site.get("url") or "").lower()
-            if WP_SITE in url:
+            site_url = (
+                site.get("URL") or site.get("url") or ""
+            ).lower()
+            if WP_SITE in site_url:
                 target = site
                 break
 
         if not target:
-            raise RuntimeError("Target WordPress site not found")
+            raise RuntimeError("WordPress site not found")
 
         blog_id = target.get("ID") or target.get("id")
         save_wp_connection(user_id, access_token, blog_id)
@@ -424,7 +461,7 @@ def wordpress_callback():
             )
         except Exception:
             logger.exception("Could not notify Telegram user")
-        return "WordPress connection failed. Return to Telegram and try again.", 500
+        return "WordPress connection failed. Return to Telegram.", 500
 
 
 @bot.message_handler(commands=["deals"])
@@ -434,6 +471,7 @@ def deals_command(message):
         keyboard.add(
             InlineKeyboardButton(title, callback_data="deal_" + key)
         )
+
     bot.send_message(
         message.chat.id,
         "🛍️ Product Deals\nअपनी category चुनें।\n"
@@ -472,7 +510,6 @@ def create_content(message, mode):
         return
 
     bot.send_chat_action(message.chat.id, "typing")
-
     prompt = (
         USER_MODES[mode]
         + "\nसरल हिंदी और English में original और उपयोगी content लिखो। "
@@ -481,7 +518,7 @@ def create_content(message, mode):
     )
     result = generate_ai(prompt)
 
-    if result.startswith("Gemini API Error"):
+    if result.startswith("Gemini API Error") or result.startswith("Gemini अभी"):
         bot.reply_to(message, result)
         return
 
@@ -540,8 +577,9 @@ def handle_content_approval(call):
 
     if call.from_user.id != item["telegram_user_id"]:
         bot.answer_callback_query(
-            call.id, "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
-            show_alert=True
+            call.id,
+            "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
+            show_alert=True,
         )
         return
 
@@ -563,21 +601,21 @@ def handle_content_approval(call):
 
     if item["platform"] == "wordpress":
         try:
-            connection = get_wp_connection(call.from_user.id)
-            if not connection:
+            if not get_wp_connection(call.from_user.id):
                 bot.answer_callback_query(
                     call.id, "पहले WordPress Connect करें।", show_alert=True
                 )
                 bot.send_message(
                     call.message.chat.id,
-                    "पहले /wordpress_connect चलाकर WordPress जोड़ें। "
-                    "फिर नया Article बनाएँ।"
+                    "पहले /wordpress_connect चलाकर WordPress जोड़ें।"
                 )
                 return
 
-            title = item["topic"]
-            content = item["content"]
-            draft = create_wp_draft(call.from_user.id, title, content)
+            draft = create_wp_draft(
+                call.from_user.id,
+                item["topic"],
+                item["content"],
+            )
             update_approval(approval_id, "approved")
 
             draft_url = draft.get("URL") or draft.get("url") or ""
@@ -596,8 +634,7 @@ def handle_content_approval(call):
             )
             bot.send_message(
                 call.message.chat.id,
-                "⚠️ WordPress Draft नहीं बन पाया। "
-                "कनेक्शन और सेटिंग जाँचें।"
+                "⚠️ WordPress Draft नहीं बन पाया। सेटिंग जाँचें।"
             )
             return
 
