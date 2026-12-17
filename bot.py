@@ -12,7 +12,6 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
-
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
 
@@ -41,7 +40,6 @@ def start(message):
     bot.reply_to(
         message,
         "नमस्ते! Royal Earning AI चालू है! 🤖\n"
-        "Deals देखने के लिए /deals लिखें।\n"
         "मदद के लिए /help लिखें।"
     )
 
@@ -50,62 +48,90 @@ def start(message):
 def help_command(message):
     bot.reply_to(
         message,
-        "Royal Earning AI Assistant 🤖\n\n"
+        "🤖 Royal Earning AI Commands\n\n"
         "/start - Bot शुरू करें\n"
         "/help - मदद\n"
-        "/deals - Product Deals Categories"
+        "/deals - Product categories\n"
+        "/wordpress - Website article ideas\n"
+        "/instagram - Reel ideas और captions\n"
+        "/youtube - Video ideas और scripts"
     )
 
 
 @bot.message_handler(commands=["deals"])
 def deals_command(message):
     keyboard = InlineKeyboardMarkup(row_width=2)
-
     for key, title in DEAL_CATEGORIES.items():
         keyboard.add(
-            InlineKeyboardButton(
-                title,
-                callback_data=f"deal_{key}"
-            )
+            InlineKeyboardButton(title, callback_data=f"deal_{key}")
         )
 
     bot.send_message(
         message.chat.id,
         "🛍️ Royal Earning AI - Product Deals\n\n"
         "अपनी पसंद की category चुनें।\n\n"
-        "ℹ️ Flipkart और Myntra affiliate approvals "
-        "अभी pending हैं। इसलिए फिलहाल कोई live offer "
-        "या खरीदने वाला link उपलब्ध नहीं है। "
-        "Approval मिलने पर verified offers और affiliate "
-        "links जोड़े जाएँगे।",
+        "ℹ️ Flipkart और Myntra affiliate approvals अभी pending हैं। "
+        "इसलिए फिलहाल कोई verified live offer या खरीदने वाला link "
+        "उपलब्ध नहीं है।",
         reply_markup=keyboard
     )
 
 
-@bot.callback_query_handler(
-    func=lambda call: call.data.startswith("deal_")
-)
+@bot.callback_query_handler(func=lambda call: call.data.startswith("deal_"))
 def show_category(call):
     category = call.data.replace("deal_", "", 1)
     title = DEAL_CATEGORIES.get(category)
 
     if not title:
-        bot.answer_callback_query(
-            call.id,
-            "यह category उपलब्ध नहीं है।"
-        )
+        bot.answer_callback_query(call.id, "Category उपलब्ध नहीं है।")
         return
 
     bot.answer_callback_query(call.id)
-
     bot.send_message(
         call.message.chat.id,
         f"{title}\n\n"
-        "अभी इस category में कोई verified live offer "
-        "उपलब्ध नहीं है। Affiliate approval और offer "
-        "verification के बाद यहाँ असली product, कीमत "
-        "और affiliate link दिखेगा।\n\n"
-        "नई deals देखने के लिए /deals लिखें।"
+        "अभी कोई verified live offer उपलब्ध नहीं है। "
+        "Approval के बाद असली product, कीमत और affiliate link जोड़े जाएँगे।"
+    )
+
+
+@bot.message_handler(commands=["wordpress"])
+def wordpress_command(message):
+    bot.reply_to(
+        message,
+        "📝 WordPress Content Assistant\n\n"
+        "आपकी वेबसाइट के लिए content ideas:\n"
+        "1. Trending topics पर helpful articles\n"
+        "2. SEO-friendly titles\n"
+        "3. Article outlines और FAQs\n\n"
+        "Topic भेजें, मैं article draft बनाने में मदद करूँगा।"
+    )
+
+
+@bot.message_handler(commands=["instagram"])
+def instagram_command(message):
+    bot.reply_to(
+        message,
+        "📸 Instagram Content Assistant\n\n"
+        "आपके Personal Lifestyle niche के लिए:\n"
+        "1. Cinematic Reel ideas\n"
+        "2. Hindi + English captions\n"
+        "3. Hashtag suggestions\n"
+        "4. Reel hooks\n\n"
+        "अपना topic भेजें।"
+    )
+
+
+@bot.message_handler(commands=["youtube"])
+def youtube_command(message):
+    bot.reply_to(
+        message,
+        "▶️ YouTube Content Assistant\n\n"
+        "1. Video ideas\n"
+        "2. Hindi + English scripts\n"
+        "3. Video titles\n"
+        "4. Description ideas\n\n"
+        "अपना topic भेजें।"
     )
 
 
@@ -114,16 +140,13 @@ def reply(message):
     bot.reply_to(
         message,
         "आपका संदेश मिल गया! 🤖\n"
-        "Product categories देखने के लिए /deals लिखें।"
+        "Commands देखने के लिए /help लिखें।"
     )
 
 
 @app.get("/")
 def home():
-    return jsonify({
-        "status": "ok",
-        "bot": "Royal Earning AI"
-    })
+    return jsonify({"status": "ok", "bot": "Royal Earning AI"})
 
 
 @app.post(WEBHOOK_PATH)
@@ -136,7 +159,6 @@ def webhook():
         abort(403)
 
     data = request.get_json(silent=True)
-
     if data is None:
         abort(400)
 
