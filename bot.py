@@ -35,6 +35,9 @@ BASE_URL = (
 WEBHOOK_PATH = "/telegram-webhook"
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
+# Pending approvals are stored in memory.
+pending_approvals = {}
+
 DEAL_CATEGORIES = {
     "fashion": "👕 Fashion & Clothing",
     "electronics": "📱 Electronics",
@@ -46,7 +49,8 @@ USER_MODES = {
     "wordpress": (
         "पूरा SEO-friendly WordPress article लिखो। "
         "Title, meta description, introduction, headings, "
-        "article, conclusion और FAQs शामिल करो।"
+        "article, conclusion और FAQs शामिल करो। "
+        "वर्तमान वर्ष 2026 का उपयोग करो।"
     ),
     "instagram": (
         "Instagram Reel बनाओ। Hook, scene-by-scene script, "
@@ -94,7 +98,7 @@ def generate_ai(prompt):
                 candidates = data.get("candidates", [])
 
                 if not candidates:
-                    return "AI ने कोई जवाब नहीं दिया। दोबारा कोशिश करें।"
+                    return "AI ने कोई जवाब नहीं दिया।"
 
                 parts = candidates[0].get(
                     "content", {}
@@ -110,7 +114,7 @@ def generate_ai(prompt):
 
             if response.status_code in (429, 500, 502, 503, 504):
                 logger.warning(
-                    "Gemini temporary HTTP %s, attempt %s/4",
+                    "Gemini HTTP %s, attempt %s/4",
                     response.status_code, attempt + 1
                 )
 
@@ -120,37 +124,30 @@ def generate_ai(prompt):
                     continue
 
             try:
-                error_data = response.json()
-                error_message = error_data.get(
+                error_message = response.json().get(
                     "error", {}
                 ).get("message", "Unknown API error")
             except ValueError:
                 error_message = "Unknown API error"
 
-            logger.error(
-                "Gemini HTTP %s: %s",
-                response.status_code, error_message[:500]
-            )
+            logger.error("Gemini error: %s", error_message[:500])
 
             return (
                 "Gemini API Error (HTTP "
                 + str(response.status_code)
-                + "). कृपया थोड़ी देर बाद कोशिश करें।"
+                + "). थोड़ी देर बाद कोशिश करें।"
             )
 
         except requests.RequestException:
-            logger.exception(
-                "Gemini connection error, attempt %s/4",
-                attempt + 1
-            )
+            logger.exception("Gemini connection error")
 
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
                 continue
 
-            return "Gemini से कनेक्शन नहीं हो पाया। बाद में कोशिश करें।"
+            return "Gemini से कनेक्शन नहीं हो पाया।"
 
-    return "AI अभी उपलब्ध नहीं है। थोड़ी देर बाद कोशिश करें।"
+    return "AI अभी उपलब्ध नहीं है।"
 
 
 @bot.message_handler(commands=["start"])
@@ -172,7 +169,19 @@ def help_command(message):
         "/deals - Product categories\n"
         "/wordpress - AI Article\n"
         "/instagram - AI Reel Script\n"
-        "/youtube - AI Video Script"
+        "/youtube - AI Video Script\n"
+        "/approval - Approval की जानकारी"
+    )
+
+
+@bot.message_handler(commands=["approval"])
+def approval_command(message):
+    bot.reply_to(
+        message,
+        "✅ Approval System चालू है।\n\n"
+        "AI Content के साथ Approve और Reject बटन आएँगे।\n"
+        "Approve करने से सिर्फ मंजूरी दर्ज होगी। "
+        "अभी Content कहीं Publish नहीं होगा।"
     )
 
 
@@ -209,7 +218,6 @@ def show_category(call):
         return
 
     bot.answer_callback_query(call.id)
-
     bot.send_message(
         call.message.chat.id,
         f"{title}\n\n"
@@ -234,22 +242,108 @@ def create_content(message, mode):
     topic = message.text.strip()
 
     if not topic or topic.startswith("/"):
-        bot.reply_to(message, "कृपया एक सही Topic भेजें।")
+        bot.reply_to(message, "कृपया सही Topic भेजें।")
         return
 
     bot.send_chat_action(message.chat.id, "typing")
 
     prompt = (
         USER_MODES[mode]
-        + "\nसरल हिंदी और English में original, उपयोगी content लिखो। "
+        + "\nसरल हिंदी और English में original और उपयोगी content लिखो। "
         + "झूठे तथ्य या कमाई की गारंटी मत देना।\nTopic: "
         + topic
     )
 
     result = generate_ai(prompt)
 
-    for i in range(0, len(result), 4000):
-        bot.send_message(message.chat.id, result[i:i + 4000])
+    approval_id = hashlib.sha256(
+        f"{message.chat.id}:{message.message_id}:{time.time()}".encode()
+    ).hexdigest()[:12]
+
+    pending_approvals[approval_id] = {
+        "user_id": message.from_user.id,
+        "status": "pending",
+        "mode": mode
+    }
+
+    keyboard = InlineKeyboardMarkup(row_width=2)
+    keyboard.add(
+        InlineKeyboardButton(
+            "✅ Approve",
+            callback_data=f"approve_{approval_id}"
+        ),
+        InlineKeyboardButton(
+            "❌ Reject",
+            callback_data=f"reject_{approval_id}"
+        )
+    )
+
+    chunks = [
+        result[i:i + 3900]
+        for i in range(0, len(result), 3900)
+    ] or ["AI से कोई Content नहीं मिला।"]
+
+    for index, chunk in enumerate(chunks):
+        markup = keyboard if index == len(chunks) - 1 else None
+        bot.send_message(
+            message.chat.id,
+            chunk,
+            reply_markup=markup
+        )
+
+    bot.send_message(
+        message.chat.id,
+        "ऊपर दिए गए Content की समीक्षा करें।\n"
+        "Approve करने से सिर्फ मंजूरी दर्ज होगी। "
+        "अभी कहीं Publish नहीं होगा।"
+    )
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith(
+        ("approve_", "reject_")
+    )
+)
+def handle_content_approval(call):
+    action, approval_id = call.data.split("_", 1)
+    item = pending_approvals.get(approval_id)
+
+    if not item:
+        bot.answer_callback_query(
+            call.id,
+            "Approval उपलब्ध नहीं है या Bot Restart हुआ है।"
+        )
+        return
+
+    if call.from_user.id != item["user_id"]:
+        bot.answer_callback_query(
+            call.id,
+            "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
+            show_alert=True
+        )
+        return
+
+    if item["status"] != "pending":
+        bot.answer_callback_query(
+            call.id,
+            "इस Content पर पहले ही निर्णय हो चुका है।"
+        )
+        return
+
+    if action == "approve":
+        item["status"] = "approved"
+        bot.answer_callback_query(call.id, "Content approved!")
+        bot.send_message(
+            call.message.chat.id,
+            "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
+        )
+    else:
+        item["status"] = "rejected"
+        bot.answer_callback_query(call.id, "Content rejected.")
+        bot.send_message(
+            call.message.chat.id,
+            "❌ Content Reject कर दिया गया है।"
+        )
 
 
 @bot.message_handler(commands=["wordpress"])
