@@ -8,13 +8,14 @@ import telebot
 from flask import Flask, request, jsonify, abort
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
 
-bot = telebot.TeleBot(TOKEN)
+bot = telebot.TeleBot(TOKEN, threaded=False)
 app = Flask(__name__)
 
 BASE_URL = (
@@ -29,6 +30,7 @@ SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
 @bot.message_handler(commands=["start"])
 def start(message):
+    logger.info("START received")
     bot.reply_to(
         message,
         "नमस्ते! Royal Earning AI चालू है! 🤖\n"
@@ -38,9 +40,10 @@ def start(message):
 
 @bot.message_handler(commands=["help"])
 def help_command(message):
+    logger.info("HELP received")
     bot.reply_to(
         message,
-        "आपका Royal Earning AI Assistant तैयार है!\n"
+        "Royal Earning AI Assistant तैयार है!\n"
         "/start - Start Bot\n"
         "/help - Help"
     )
@@ -48,6 +51,7 @@ def help_command(message):
 
 @bot.message_handler(func=lambda message: True)
 def reply(message):
+    logger.info("Message received")
     bot.reply_to(
         message,
         "आपका संदेश मिल गया! AI Assistant तैयार हो रहा है।"
@@ -73,10 +77,15 @@ def webhook():
     if data is None:
         abort(400)
 
-    update = telebot.types.Update.de_json(data)
-    bot.process_new_updates([update])
-
-    return jsonify({"ok": True})
+    try:
+        update = telebot.types.Update.de_json(data)
+        logger.info("Telegram update received")
+        bot.process_new_updates([update])
+        logger.info("Telegram update processed")
+        return jsonify({"ok": True})
+    except Exception:
+        logger.exception("Telegram update processing failed")
+        return jsonify({"ok": False}), 500
 
 
 if BASE_URL.startswith("https://"):
@@ -84,7 +93,6 @@ if BASE_URL.startswith("https://"):
         url=BASE_URL + WEBHOOK_PATH,
         secret_token=SECRET
     )
-    logging.info("Telegram webhook configured")
+    logger.info("Telegram webhook configured")
 else:
-    logging.warning("APP_URL or RENDER_EXTERNAL_URL missing")
-    
+    logger.warning("APP_URL or RENDER_EXTERNAL_URL missing")
