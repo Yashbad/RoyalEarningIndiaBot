@@ -5,6 +5,7 @@ import hmac
 import logging
 
 import telebot
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask, request, jsonify, abort
 
 logging.basicConfig(level=logging.INFO)
@@ -27,12 +28,20 @@ BASE_URL = (
 WEBHOOK_PATH = "/telegram-webhook"
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
+DEAL_CATEGORIES = {
+    "fashion": "👕 Fashion & Clothing",
+    "electronics": "📱 Electronics",
+    "home": "🏠 Home & Kitchen",
+    "beauty": "✨ Beauty & Personal Care",
+}
+
 
 @bot.message_handler(commands=["start"])
 def start(message):
     bot.reply_to(
         message,
         "नमस्ते! Royal Earning AI चालू है! 🤖\n"
+        "Deals देखने के लिए /deals लिखें।\n"
         "मदद के लिए /help लिखें।"
     )
 
@@ -41,21 +50,62 @@ def start(message):
 def help_command(message):
     bot.reply_to(
         message,
-        "Royal Earning AI Assistant तैयार है!\n"
-        "/start - Start Bot\n"
-        "/help - Help\n"
-        "/deals - Affiliate Deals"
+        "Royal Earning AI Assistant 🤖\n\n"
+        "/start - Bot शुरू करें\n"
+        "/help - मदद\n"
+        "/deals - Product Deals Categories"
     )
 
 
 @bot.message_handler(commands=["deals"])
 def deals_command(message):
-    bot.reply_to(
-        message,
-        "🛍️ Royal Earning AI - Deals Section\n\n"
-        "Flipkart और Myntra Affiliate Deals की सुविधा तैयार की जा रही है।\n\n"
-        "अभी लाइव ऑफर और Affiliate लिंक कनेक्ट नहीं हैं।\n"
-        "अगला कदम: Affiliate अकाउंट सेटअप करना।"
+    keyboard = InlineKeyboardMarkup(row_width=2)
+
+    for key, title in DEAL_CATEGORIES.items():
+        keyboard.add(
+            InlineKeyboardButton(
+                title,
+                callback_data=f"deal_{key}"
+            )
+        )
+
+    bot.send_message(
+        message.chat.id,
+        "🛍️ Royal Earning AI - Product Deals\n\n"
+        "अपनी पसंद की category चुनें।\n\n"
+        "ℹ️ Flipkart और Myntra affiliate approvals "
+        "अभी pending हैं। इसलिए फिलहाल कोई live offer "
+        "या खरीदने वाला link उपलब्ध नहीं है। "
+        "Approval मिलने पर verified offers और affiliate "
+        "links जोड़े जाएँगे।",
+        reply_markup=keyboard
+    )
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith("deal_")
+)
+def show_category(call):
+    category = call.data.replace("deal_", "", 1)
+    title = DEAL_CATEGORIES.get(category)
+
+    if not title:
+        bot.answer_callback_query(
+            call.id,
+            "यह category उपलब्ध नहीं है।"
+        )
+        return
+
+    bot.answer_callback_query(call.id)
+
+    bot.send_message(
+        call.message.chat.id,
+        f"{title}\n\n"
+        "अभी इस category में कोई verified live offer "
+        "उपलब्ध नहीं है। Affiliate approval और offer "
+        "verification के बाद यहाँ असली product, कीमत "
+        "और affiliate link दिखेगा।\n\n"
+        "नई deals देखने के लिए /deals लिखें।"
     )
 
 
@@ -63,13 +113,17 @@ def deals_command(message):
 def reply(message):
     bot.reply_to(
         message,
-        "आपका संदेश मिल गया! AI Assistant तैयार हो रहा है।"
+        "आपका संदेश मिल गया! 🤖\n"
+        "Product categories देखने के लिए /deals लिखें।"
     )
 
 
 @app.get("/")
 def home():
-    return jsonify({"status": "ok", "bot": "Royal Earning AI"})
+    return jsonify({
+        "status": "ok",
+        "bot": "Royal Earning AI"
+    })
 
 
 @app.post(WEBHOOK_PATH)
