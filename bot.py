@@ -1,13 +1,15 @@
 
 import os
 import time
-import random
-import hashlib
+import json
+import base64
 import hmac
+import hashlib
 import logging
 import requests
 import telebot
 
+from urllib.parse import urlencode
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from flask import Flask, request, jsonify, abort
 
@@ -16,14 +18,17 @@ logger = logging.getLogger(__name__)
 
 TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 
+WP_CLIENT_ID = os.environ.get("WORDPRESS_CLIENT_ID", "")
+WP_CLIENT_SECRET = os.environ.get("WORDPRESS_CLIENT_SECRET", "")
+WP_SITE = "emergencyfoodai.wordpress.com"
+
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
-
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError("Supabase environment variables are missing")
 
@@ -37,9 +42,11 @@ BASE_URL = (
 ).rstrip("/")
 
 WEBHOOK_PATH = "/telegram-webhook"
+WP_CALLBACK = "/wordpress/callback"
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
-TABLE_URL = SUPABASE_URL + "/rest/v1/approval"
+APPROVAL_URL = SUPABASE_URL + "/rest/v1/approval"
+WP_CONNECTIONS_URL = SUPABASE_URL + "/rest/v1/wordpress_connections"
 
 DEAL_CATEGORIES = {
     "fashion": "👕 Fashion & Clothing",
@@ -50,16 +57,16 @@ DEAL_CATEGORIES = {
 
 USER_MODES = {
     "wordpress": (
-        "पूरा SEO-friendly WordPress article लिखो। "
+        "एक पूरा SEO-friendly WordPress article लिखो। "
         "Title, meta description, introduction, headings, "
         "article, conclusion और FAQs शामिल करो।"
     ),
     "instagram": (
-        "Instagram Reel बनाओ। Hook, scene-by-scene script, "
+        "Instagram Reel script बनाओ। Hook, scenes, "
         "Hindi-English caption, CTA और hashtags शामिल करो।"
     ),
     "youtube": (
-        "पूरी YouTube video script लिखो। Title, opening hook, "
+        "पूरी YouTube video script लिखो। Title, hook, "
         "introduction, main script, conclusion और description शामिल करो।"
     ),
 }
@@ -85,25 +92,22 @@ def save_approval(user_id, chat_id, mode, topic, content):
         "content": content,
         "status": "pending",
     }
-
     response = requests.post(
-        TABLE_URL,
+        APPROVAL_URL,
         headers=db_headers("return=representation"),
         json=payload,
         timeout=30,
     )
     response.raise_for_status()
-
     rows = response.json()
     if not rows:
         raise RuntimeError("Approval ID not returned")
-
     return str(rows[0]["id"])
 
 
 def get_approval(approval_id):
     response = requests.get(
-        TABLE_URL,
+        APPROVAL_URL,
         headers=db_headers(),
         params={
             "id": "eq." + approval_id,
@@ -113,14 +117,13 @@ def get_approval(approval_id):
         timeout=20,
     )
     response.raise_for_status()
-
     rows = response.json()
     return rows[0] if rows else None
 
 
 def update_approval(approval_id, status):
     response = requests.patch(
-        TABLE_URL,
+        APPROVAL_URL,
         headers=db_headers("return=minimal"),
         params={"id": "eq." + approval_id},
         json={
@@ -140,10 +143,8 @@ def generate_ai(prompt):
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        + GEMINI_MODEL
-        + ":generateContent"
+        + GEMINI_MODEL + ":generateContent"
     )
-
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -152,56 +153,116 @@ def generate_ai(prompt):
         },
     }
 
-    for attempt in range(4):
-        try:
-            response = requests.post(
-                url,
-                headers={
-                    "x-goog-api-key": GEMINI_KEY,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=90,
-            )
+    try:
+        response = requests.post(
+            url,
+            headers={
+                "x-goog-api-key": GEMINI_KEY,
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=90,
+        )
+        response.raise_for_status()
+        data = response.json()
+        candidates = data.get("candidates", [])
+        if not candidates:
+            return "AI ने कोई जवाब नहीं दिया।"
+        parts = candidates[0].get("content", {}).get("parts", [])
+        answer = "\n".join(
+            p.get("text", "") for p in parts if p.get("text")
+        )
+        return answer or "AI का जवाब खाली आया।"
+    except requests.RequestException:
+        logger.exception("Gemini API error")
+        return "Gemini API Error. थोड़ी देर बाद कोशिश करें।"
 
-            if response.status_code == 200:
-                data = response.json()
-                candidates = data.get("candidates", [])
 
-                if not candidates:
-                    return "AI ने कोई जवाब नहीं दिया।"
+def save_wp_connection(user_id, access_token, blog_id):
+    payload = {
+        "telegram_user_id": user_id,
+        "site_url": "https://" + WP_SITE,
+        "access_token": access_token,
+        "blog_id": str(blog_id),
+    }
+    response = requests.post(
+        WP_CONNECTIONS_URL,
+        headers=db_headers("resolution=merge-duplicates,return=minimal"),
+        params={"on_conflict": "telegram_user_id"},
+        json=payload,
+        timeout=30,
+    )
+    response.raise_for_status()
 
-                parts = candidates[0].get(
-                    "content", {}
-                ).get("parts", [])
 
-                answer = "\n".join(
-                    part.get("text", "")
-                    for part in parts
-                    if part.get("text")
-                )
-                return answer or "AI का जवाब खाली आया।"
+def get_wp_connection(user_id):
+    response = requests.get(
+        WP_CONNECTIONS_URL,
+        headers=db_headers(),
+        params={
+            "telegram_user_id": "eq." + str(user_id),
+            "select": "site_url,access_token,blog_id",
+            "limit": "1",
+        },
+        timeout=20,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    return rows[0] if rows else None
 
-            if response.status_code in (429, 500, 502, 503, 504):
-                if attempt < 3:
-                    time.sleep(min(30, 2 ** (attempt + 1)))
-                    continue
 
-            logger.error(
-                "Gemini API error HTTP %s: %s",
-                response.status_code,
-                response.text[:500],
-            )
-            return "Gemini API Error. थोड़ी देर बाद कोशिश करें।"
+def create_wp_draft(user_id, title, content):
+    connection = get_wp_connection(user_id)
+    if not connection:
+        raise RuntimeError("WORDPRESS_NOT_CONNECTED")
 
-        except requests.RequestException:
-            logger.exception("Gemini connection error")
-            if attempt < 3:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            return "Gemini से कनेक्शन नहीं हो पाया।"
+    blog_id = connection["blog_id"]
+    access_token = connection["access_token"]
 
-    return "AI अभी उपलब्ध नहीं है।"
+    response = requests.post(
+        "https://public-api.wordpress.com/rest/v1.1/sites/"
+        + str(blog_id) + "/posts/new",
+        headers={
+            "Authorization": "Bearer " + access_token,
+        },
+        data={
+            "title": title[:250],
+            "content": content,
+            "status": "draft",
+        },
+        timeout=45,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def make_state(user_id):
+    timestamp = str(int(time.time()))
+    message = str(user_id) + ":" + timestamp
+    signature = hmac.new(
+        TOKEN.encode(), message.encode(), hashlib.sha256
+    ).hexdigest()
+    raw = message + ":" + signature
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def read_state(state):
+    try:
+        padded = state + "=" * (-len(state) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode()).decode()
+        user_id, timestamp, signature = raw.split(":", 2)
+        message = user_id + ":" + timestamp
+        expected = hmac.new(
+            TOKEN.encode(), message.encode(), hashlib.sha256
+        ).hexdigest()
+
+        if not hmac.compare_digest(signature, expected):
+            return None
+        if int(time.time()) - int(timestamp) > 600:
+            return None
+        return int(user_id)
+    except Exception:
+        return None
 
 
 @bot.message_handler(commands=["start"])
@@ -223,6 +284,7 @@ def help_command(message):
         "/status - Bot और Database स्थिति\n"
         "/deals - Product categories\n"
         "/wordpress - AI Article\n"
+        "/wordpress_connect - WordPress जोड़ें\n"
         "/instagram - AI Reel Script\n"
         "/youtube - AI Video Script\n"
         "/approval - Approval की जानकारी"
@@ -233,7 +295,7 @@ def help_command(message):
 def status_command(message):
     try:
         response = requests.get(
-            TABLE_URL,
+            APPROVAL_URL,
             headers=db_headers(),
             params={"select": "id", "limit": "1"},
             timeout=15,
@@ -241,14 +303,12 @@ def status_command(message):
         response.raise_for_status()
         db_status = "Connected ✅"
     except Exception:
-        logger.exception("Supabase status check failed")
+        logger.exception("Database status failed")
         db_status = "Not connected ❌"
 
     bot.reply_to(
         message,
-        "🤖 Royal Earning AI\n"
-        "Bot: Running ✅\n"
-        "Database: " + db_status
+        "🤖 Royal Earning AI\nBot: Running ✅\nDatabase: " + db_status
     )
 
 
@@ -256,29 +316,127 @@ def status_command(message):
 def approval_command(message):
     bot.reply_to(
         message,
-        "✅ Approval System चालू है।\n\n"
-        "AI Content के साथ Approve और Reject बटन आएँगे।\n"
-        "Approval Database में सुरक्षित होगा।\n"
-        "अभी Content कहीं Publish नहीं होगा।"
+        "Approval System चालू है।\n"
+        "Approve करने पर WordPress Article Draft में सेव होगा।\n"
+        "Instagram और YouTube Content अभी Publish नहीं होगा।"
     )
+
+
+@bot.message_handler(commands=["wordpress_connect"])
+def wordpress_connect(message):
+    if not WP_CLIENT_ID or not WP_CLIENT_SECRET:
+        bot.reply_to(message, "WordPress App credentials सेट नहीं हैं।")
+        return
+
+    if not BASE_URL.startswith("https://"):
+        bot.reply_to(message, "Bot का HTTPS URL उपलब्ध नहीं है।")
+        return
+
+    state = make_state(message.from_user.id)
+    redirect_uri = BASE_URL + WP_CALLBACK
+
+    params = {
+        "client_id": WP_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "blog": WP_SITE,
+        "scope": "global",
+        "state": state,
+    }
+    auth_url = (
+        "https://public-api.wordpress.com/oauth2/authorize?"
+        + urlencode(params)
+    )
+
+    bot.reply_to(
+        message,
+        "WordPress जोड़ने के लिए नीचे का लिंक खोलें।\n"
+        "अपने WordPress account में अनुमति दें:\n\n"
+        + auth_url
+    )
+
+
+@app.get(WP_CALLBACK)
+def wordpress_callback():
+    code = request.args.get("code")
+    state = request.args.get("state")
+    user_id = read_state(state or "")
+
+    if not code or not user_id:
+        return "Connection failed. Please return to Telegram and try again.", 400
+
+    redirect_uri = BASE_URL + WP_CALLBACK
+
+    try:
+        response = requests.post(
+            "https://public-api.wordpress.com/oauth2/token",
+            data={
+                "client_id": WP_CLIENT_ID,
+                "client_secret": WP_CLIENT_SECRET,
+                "redirect_uri": redirect_uri,
+                "grant_type": "authorization_code",
+                "code": code,
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        token_data = response.json()
+        access_token = token_data.get("access_token")
+
+        if not access_token:
+            raise RuntimeError("WordPress did not return an access token")
+
+        sites_response = requests.get(
+            "https://public-api.wordpress.com/rest/v1.1/me/sites",
+            headers={"Authorization": "Bearer " + access_token},
+            timeout=30,
+        )
+        sites_response.raise_for_status()
+        sites = sites_response.json().get("sites", [])
+
+        target = None
+        for site in sites:
+            url = (site.get("URL") or site.get("url") or "").lower()
+            if WP_SITE in url:
+                target = site
+                break
+
+        if not target:
+            raise RuntimeError("Target WordPress site not found")
+
+        blog_id = target.get("ID") or target.get("id")
+        save_wp_connection(user_id, access_token, blog_id)
+
+        bot.send_message(
+            user_id,
+            "✅ WordPress सफलतापूर्वक Connect हो गया!\n"
+            "अब /wordpress से Article बनाएँ और Approve करें।"
+        )
+        return "WordPress connected successfully. Return to Telegram."
+
+    except Exception:
+        logger.exception("WordPress OAuth callback failed")
+        try:
+            bot.send_message(
+                user_id,
+                "WordPress connection पूरा नहीं हो पाया। "
+                "कृपया /wordpress_connect से दोबारा कोशिश करें।"
+            )
+        except Exception:
+            logger.exception("Could not notify Telegram user")
+        return "WordPress connection failed. Return to Telegram and try again.", 500
 
 
 @bot.message_handler(commands=["deals"])
 def deals_command(message):
     keyboard = InlineKeyboardMarkup(row_width=2)
-
     for key, title in DEAL_CATEGORIES.items():
         keyboard.add(
-            InlineKeyboardButton(
-                title, callback_data="deal_" + key
-            )
+            InlineKeyboardButton(title, callback_data="deal_" + key)
         )
-
     bot.send_message(
         message.chat.id,
-        "🛍️ Royal Earning AI - Product Deals\n\n"
-        "अपनी पसंद की category चुनें।\n\n"
-        "Flipkart और Myntra approvals pending हैं। "
+        "🛍️ Product Deals\nअपनी category चुनें।\n"
         "अभी verified live offers उपलब्ध नहीं हैं।",
         reply_markup=keyboard,
     )
@@ -290,25 +448,16 @@ def deals_command(message):
 def show_category(call):
     category = call.data.replace("deal_", "", 1)
     title = DEAL_CATEGORIES.get(category)
-
-    if not title:
-        bot.answer_callback_query(
-            call.id, "Category उपलब्ध नहीं है।"
-        )
-        return
-
     bot.answer_callback_query(call.id)
-    bot.send_message(
-        call.message.chat.id,
-        title + "\n\nअभी कोई verified live offer उपलब्ध नहीं है।"
-    )
+    if title:
+        bot.send_message(
+            call.message.chat.id,
+            title + "\nअभी verified live offers उपलब्ध नहीं हैं।"
+        )
 
 
 def start_content(message, mode):
-    sent = bot.reply_to(
-        message,
-        "अपना Topic भेजिए।\nउदाहरण: Online earning tips"
-    )
+    sent = bot.reply_to(message, "अपना Topic भेजिए।")
     bot.register_next_step_handler(sent, create_content, mode)
 
 
@@ -318,7 +467,6 @@ def create_content(message, mode):
         return
 
     topic = message.text.strip()
-
     if not topic or topic.startswith("/"):
         bot.reply_to(message, "कृपया सही Topic भेजें।")
         return
@@ -331,10 +479,9 @@ def create_content(message, mode):
         + "झूठे तथ्य या कमाई की गारंटी मत देना।\nTopic: "
         + topic
     )
-
     result = generate_ai(prompt)
 
-    if result.startswith("Gemini API Error") or result.startswith("Gemini से"):
+    if result.startswith("Gemini API Error"):
         bot.reply_to(message, result)
         return
 
@@ -348,50 +495,32 @@ def create_content(message, mode):
         )
     except Exception:
         logger.exception("Could not save approval")
-        bot.reply_to(
-            message,
-            "⚠️ Content Database में सेव नहीं हो पाया। "
-            "कृपया बाद में कोशिश करें।"
-        )
+        bot.reply_to(message, "Content Database में सेव नहीं हो पाया।")
         return
 
     keyboard = InlineKeyboardMarkup(row_width=2)
     keyboard.add(
         InlineKeyboardButton(
-            "✅ Approve",
-            callback_data="approve_" + approval_id,
+            "✅ Approve", callback_data="approve_" + approval_id
         ),
         InlineKeyboardButton(
-            "❌ Reject",
-            callback_data="reject_" + approval_id,
+            "❌ Reject", callback_data="reject_" + approval_id
         ),
     )
 
     chunks = [
-        result[i:i + 3900]
-        for i in range(0, len(result), 3900)
+        result[i:i + 3900] for i in range(0, len(result), 3900)
     ] or ["AI से कोई Content नहीं मिला।"]
 
     for index, chunk in enumerate(chunks):
         markup = keyboard if index == len(chunks) - 1 else None
         bot.send_message(
-            message.chat.id,
-            chunk,
-            reply_markup=markup,
+            message.chat.id, chunk, reply_markup=markup
         )
-
-    bot.send_message(
-        message.chat.id,
-        "ऊपर दिए गए Content की समीक्षा करें।\n"
-        "Approve करने से सिर्फ मंजूरी दर्ज होगी। "
-        "अभी कहीं Publish नहीं होगा।"
-    )
 
 
 @bot.callback_query_handler(
-    func=lambda call: call.data.startswith(
-        ("approve_", "reject_")
-    )
+    func=lambda call: call.data.startswith(("approve_", "reject_"))
 )
 def handle_content_approval(call):
     action, approval_id = call.data.split("_", 1)
@@ -401,58 +530,89 @@ def handle_content_approval(call):
     except Exception:
         logger.exception("Could not read approval")
         bot.answer_callback_query(
-            call.id,
-            "Database से संपर्क नहीं हो पाया।",
-            show_alert=True,
+            call.id, "Database से संपर्क नहीं हो पाया।", show_alert=True
         )
         return
 
     if not item:
-        bot.answer_callback_query(
-            call.id, "Approval नहीं मिला।"
-        )
+        bot.answer_callback_query(call.id, "Approval नहीं मिला।")
         return
 
     if call.from_user.id != item["telegram_user_id"]:
         bot.answer_callback_query(
-            call.id,
-            "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
-            show_alert=True,
+            call.id, "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
+            show_alert=True
         )
         return
 
     if item["status"] != "pending":
-        bot.answer_callback_query(
-            call.id,
-            "इस Content पर पहले ही निर्णय हो चुका है।",
-        )
+        bot.answer_callback_query(call.id, "इस पर पहले ही फैसला हो चुका है।")
         return
 
-    new_status = "approved" if action == "approve" else "rejected"
+    if action == "reject":
+        try:
+            update_approval(approval_id, "rejected")
+        except Exception:
+            logger.exception("Could not reject content")
+            bot.answer_callback_query(call.id, "Database Error")
+            return
+
+        bot.answer_callback_query(call.id, "Content rejected.")
+        bot.send_message(call.message.chat.id, "❌ Content Reject कर दिया गया।")
+        return
+
+    if item["platform"] == "wordpress":
+        try:
+            connection = get_wp_connection(call.from_user.id)
+            if not connection:
+                bot.answer_callback_query(
+                    call.id, "पहले WordPress Connect करें।", show_alert=True
+                )
+                bot.send_message(
+                    call.message.chat.id,
+                    "पहले /wordpress_connect चलाकर WordPress जोड़ें। "
+                    "फिर नया Article बनाएँ।"
+                )
+                return
+
+            title = item["topic"]
+            content = item["content"]
+            draft = create_wp_draft(call.from_user.id, title, content)
+            update_approval(approval_id, "approved")
+
+            draft_url = draft.get("URL") or draft.get("url") or ""
+            bot.answer_callback_query(call.id, "WordPress Draft बन गया!")
+            bot.send_message(
+                call.message.chat.id,
+                "✅ Article WordPress Draft में सेव हो गया!\n"
+                "यह Publish नहीं हुआ है.\n" + draft_url
+            )
+            return
+
+        except Exception:
+            logger.exception("WordPress draft creation failed")
+            bot.answer_callback_query(
+                call.id, "Draft नहीं बन पाया।", show_alert=True
+            )
+            bot.send_message(
+                call.message.chat.id,
+                "⚠️ WordPress Draft नहीं बन पाया। "
+                "कनेक्शन और सेटिंग जाँचें।"
+            )
+            return
 
     try:
-        update_approval(approval_id, new_status)
+        update_approval(approval_id, "approved")
     except Exception:
-        logger.exception("Could not update approval")
-        bot.answer_callback_query(
-            call.id,
-            "Database में फैसला सेव नहीं हुआ।",
-            show_alert=True,
-        )
+        logger.exception("Could not approve content")
+        bot.answer_callback_query(call.id, "Database Error")
         return
 
-    if action == "approve":
-        bot.answer_callback_query(call.id, "Content approved!")
-        bot.send_message(
-            call.message.chat.id,
-            "✅ Content Approved!\nअभी Publish नहीं किया गया है।",
-        )
-    else:
-        bot.answer_callback_query(call.id, "Content rejected.")
-        bot.send_message(
-            call.message.chat.id,
-            "❌ Content Reject कर दिया गया है।",
-        )
+    bot.answer_callback_query(call.id, "Content approved!")
+    bot.send_message(
+        call.message.chat.id,
+        "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
+    )
 
 
 @bot.message_handler(commands=["wordpress"])
@@ -472,18 +632,12 @@ def youtube_command(message):
 
 @bot.message_handler(func=lambda message: True)
 def reply(message):
-    bot.reply_to(
-        message,
-        "Commands देखने के लिए /help लिखें।"
-    )
+    bot.reply_to(message, "Commands देखने के लिए /help लिखें।")
 
 
 @app.get("/")
 def home():
-    return jsonify({
-        "status": "ok",
-        "bot": "Royal Earning AI",
-    })
+    return jsonify({"status": "ok", "bot": "Royal Earning AI"})
 
 
 @app.post(WEBHOOK_PATH)
@@ -491,12 +645,10 @@ def webhook():
     supplied = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token", ""
     )
-
     if not hmac.compare_digest(supplied, SECRET):
         abort(403)
 
     data = request.get_json(silent=True)
-
     if data is None:
         abort(400)
 
