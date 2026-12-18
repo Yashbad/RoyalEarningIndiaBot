@@ -4,9 +4,10 @@ import hmac
 import hashlib
 import base64
 import logging
+import re
+import html
 import requests
 import telebot
-import re
 
 from urllib.parse import urlencode
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -56,13 +57,12 @@ DEAL_CATEGORIES = {
 
 USER_MODES = {
     "wordpress": (
-        "एक मौलिक, उपयोगी और SEO-friendly WordPress article लिखो। "
-        "उत्तर केवल HTML body fragment में दो, Markdown या code fence नहीं। "
-        "सिर्फ h2, h3, p, ul, li और strong tags इस्तेमाल करो। "
-        "शुरुआत सीधे परिचय से करो; title और meta description body में मत डालो। "
-        "व्यावहारिक जानकारी, निष्कर्ष और 4 FAQs शामिल करो। "
-        "दूसरे लेख की भाषा कॉपी न करो, तथ्य या आंकड़े मत गढ़ो, "
-        "गारंटीड कमाई या झूठे दावे मत करो।"
+        "Write a complete, original, useful SEO-friendly article in simple Hindi-English. "
+        "Return ONLY the article body as clean HTML; do not include a separate title, "
+        "meta description, Markdown fences, or introductory commentary. Use <h2>, <h3>, "
+        "<p>, <ul>, <ol>, <li>, <strong> and <em>. Start directly with the article. "
+        "Include a useful introduction, well-structured sections, conclusion and 4 FAQs. "
+        "Do not invent prices, offers, statistics, product specifications or claims."
     ),
     "instagram": (
         "Instagram Reel script बनाओ। Hook, scenes, "
@@ -226,6 +226,60 @@ def generate_ai(prompt):
             return "Gemini से कनेक्शन नहीं हो पाया।"
 
     return "Gemini अभी उपलब्ध नहीं है।"
+    def clean_wordpress_html(content):
+    if not content:
+        return ""
+
+    content = html.unescape(content)
+    content = re.sub(r"```(?:html)?", "", content, flags=re.I)
+    content = content.replace("```", "")
+    content = re.sub(
+        r"^\s*(Title|Meta Description|SEO Title)\s*:.*$",
+        "",
+        content,
+        flags=re.I | re.M
+    )
+
+    content = re.sub(r"^\s*#{1,6}\s*(.+)$", r"<h2>\1</h2>", content, flags=re.M)
+    content = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", content)
+    content = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", content)
+
+    lines = content.splitlines()
+    output = []
+    in_list = False
+
+    for line in lines:
+        line = line.strip()
+
+        if not line:
+            if in_list:
+                output.append("</ul>")
+                in_list = False
+            continue
+
+        if re.match(r"^[-*]\s+", line):
+            if not in_list:
+                output.append("<ul>")
+                in_list = True
+            item = re.sub(r"^[-*]\s+", "", line)
+            output.append("<li>" + item + "</li>")
+            continue
+
+        if in_list:
+            output.append("</ul>")
+            in_list = False
+
+        if re.match(r"^<h[1-6]>", line, re.I):
+            output.append(re.sub(r"<h1>", "<h2>", line, flags=re.I))
+        elif re.match(r"^<(p|ul|ol|li|h[1-6]|div|blockquote)", line, re.I):
+            output.append(line)
+        else:
+            output.append("<p>" + line + "</p>")
+
+    if in_list:
+        output.append("</ul>")
+
+    return "\n".join(output)
 
 
 def save_wp_connection(user_id, access_token, blog_id):
@@ -261,78 +315,12 @@ def get_wp_connection(user_id):
     return rows[0] if rows else None
 
 
-
-def clean_wordpress_html(content):
-    """Clean Markdown and convert article text into WordPress HTML."""
-    content = str(content or "").strip()
-
-    # Remove Markdown code fences
-    content = re.sub(r"```(?:html|markdown)?", "", content, flags=re.I)
-    content = content.replace("```", "")
-
-    # Remove AI introduction and title/meta description lines
-    content = re.sub(
-        r"(?im)^\s*(?:यहाँ .*?(?:लेख|आर्टिकल).*|Title\s*:.*|Meta Description\s*:.*)\s*$",
-        "",
-        content
-    )
-
-    # Remove horizontal separators
-    content = re.sub(r"(?m)^\s*[-_]{3,}\s*$", "", content)
-
-    # Convert Markdown headings, including headings inside paragraph tags
-    content = re.sub(
-        r"(?im)^\s*#{1,6}\s*(.+?)\s*$",
-        r"<h2>\1</h2>",
-        content
-    )
-    content = re.sub(
-        r"(?i)<p>\s*<h2>(.*?)</h2>\s*</p>",
-        r"<h2>\1</h2>",
-        content
-    )
-
-    # Convert bold and italic
-    content = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", content)
-    content = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", content)
-
-    # Convert Markdown bullet lists
-    lines = content.splitlines()
-    output = []
-    list_items = []
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-
-        if re.match(r"^[-*]\s+", line):
-            item = re.sub(r"^[-*]\s+", "", line)
-            list_items.append("<li>" + item + "</li>")
-            continue
-
-        if list_items:
-            output.append("<ul>" + "".join(list_items) + "</ul>")
-            list_items = []
-
-        if re.match(r"^<h[1-6]>", line, re.I):
-            output.append(line)
-        elif re.match(r"^<(p|ul|ol|li|div)\b", line, re.I):
-            output.append(line)
-        else:
-            output.append("<p>" + line + "</p>")
-
-    if list_items:
-        output.append("<ul>" + "".join(list_items) + "</ul>")
-
-    return "\n".join(output)
-    
-
-
 def create_wp_draft(user_id, title, content):
     connection = get_wp_connection(user_id)
     if not connection:
         raise RuntimeError("WORDPRESS_NOT_CONNECTED")
+
+    content = clean_wordpress_html(content)
 
     response = requests.post(
         "https://public-api.wordpress.com/rest/v1.1/sites/"
@@ -342,7 +330,7 @@ def create_wp_draft(user_id, title, content):
         },
         data={
             "title": title[:250],
-            "content": clean_wordpress_html(content),
+            "content": content,
             "status": "draft",
         },
         timeout=45,
@@ -534,9 +522,7 @@ def wordpress_callback():
         except Exception:
             logger.exception("Could not notify Telegram user")
         return "WordPress connection failed. Return to Telegram.", 500
-
-
-@bot.message_handler(commands=["deals"])
+        @bot.message_handler(commands=["deals"])
 def deals_command(message):
     keyboard = InlineKeyboardMarkup(row_width=2)
     for key, title in DEAL_CATEGORIES.items():
@@ -582,15 +568,22 @@ def create_content(message, mode):
         return
 
     bot.send_chat_action(message.chat.id, "typing")
+
     prompt = (
         USER_MODES[mode]
         + "\nसरल हिंदी और English में original और उपयोगी content लिखो। "
         + "झूठे तथ्य या कमाई की गारंटी मत देना।\nTopic: "
         + topic
     )
+
     result = generate_ai(prompt)
 
-    if result.startswith(("Gemini", "AI ने कोई जवाब", "AI का जवाब")):
+    if (
+        result.startswith("Gemini API Error")
+        or result.startswith("Gemini अभी")
+        or result.startswith("Gemini की उपयोग सीमा")
+        or result.startswith("Gemini से कनेक्शन")
+    ):
         bot.reply_to(message, result)
         return
 
@@ -624,7 +617,9 @@ def create_content(message, mode):
     for index, chunk in enumerate(chunks):
         markup = keyboard if index == len(chunks) - 1 else None
         bot.send_message(
-            message.chat.id, chunk, reply_markup=markup
+            message.chat.id,
+            chunk,
+            reply_markup=markup
         )
 
 
@@ -639,7 +634,9 @@ def handle_content_approval(call):
     except Exception:
         logger.exception("Could not read approval")
         bot.answer_callback_query(
-            call.id, "Database से संपर्क नहीं हो पाया।", show_alert=True
+            call.id,
+            "Database से संपर्क नहीं हो पाया।",
+            show_alert=True
         )
         return
 
@@ -647,7 +644,7 @@ def handle_content_approval(call):
         bot.answer_callback_query(call.id, "Approval नहीं मिला।")
         return
 
-    if call.from_user.id != item["telegram_user_id"]:
+    if int(call.from_user.id) != int(item["telegram_user_id"]):
         bot.answer_callback_query(
             call.id,
             "यह Approval केवल Content बनाने वाला व्यक्ति कर सकता है।",
@@ -656,7 +653,10 @@ def handle_content_approval(call):
         return
 
     if item["status"] != "pending":
-        bot.answer_callback_query(call.id, "इस पर पहले ही फैसला हो चुका है।")
+        bot.answer_callback_query(
+            call.id,
+            "इस पर पहले ही फैसला हो चुका है।"
+        )
         return
 
     if action == "reject":
@@ -668,11 +668,124 @@ def handle_content_approval(call):
             return
 
         bot.answer_callback_query(call.id, "Content rejected.")
-        bot.send_message(call.message.chat.id, "❌ Content Reject कर दिया गया।")
+        bot.send_message(
+            call.message.chat.id,
+            "❌ Content Reject कर दिया गया।"
+        )
         return
 
     if item["platform"] == "wordpress":
         try:
             if not get_wp_connection(call.from_user.id):
                 bot.answer_callback_query(
-                    call.id, "पहले WordPress Connect करें।", s
+                    call.id,
+                    "पहले WordPress Connect करें।",
+                    show_alert=True
+                )
+                bot.send_message(
+                    call.message.chat.id,
+                    "पहले /wordpress_connect चलाकर WordPress जोड़ें।"
+                )
+                return
+
+            draft = create_wp_draft(
+                call.from_user.id,
+                item["topic"],
+                item["content"],
+            )
+
+            update_approval(approval_id, "approved")
+
+            draft_url = draft.get("URL") or draft.get("url") or ""
+            bot.answer_callback_query(
+                call.id,
+                "WordPress Draft बन गया!"
+            )
+            bot.send_message(
+                call.message.chat.id,
+                "✅ Article WordPress Draft में सेव हो गया!\n"
+                "यह Publish नहीं हुआ है.\n" + draft_url
+            )
+            return
+
+        except Exception:
+            logger.exception("WordPress draft creation failed")
+            bot.answer_callback_query(
+                call.id,
+                "Draft नहीं बन पाया।",
+                show_alert=True
+            )
+            bot.send_message(
+                call.message.chat.id,
+                "⚠️ WordPress Draft नहीं बन पाया। सेटिंग जाँचें।"
+            )
+            return
+
+    try:
+        update_approval(approval_id, "approved")
+    except Exception:
+        logger.exception("Could not approve content")
+        bot.answer_callback_query(call.id, "Database Error")
+        return
+
+    bot.answer_callback_query(call.id, "Content approved!")
+    bot.send_message(
+        call.message.chat.id,
+        "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
+    )
+    @bot.message_handler(commands=["wordpress"])
+def wordpress_command(message):
+    start_content(message, "wordpress")
+
+
+@bot.message_handler(commands=["instagram"])
+def instagram_command(message):
+    start_content(message, "instagram")
+
+
+@bot.message_handler(commands=["youtube"])
+def youtube_command(message):
+    start_content(message, "youtube")
+
+
+@bot.message_handler(func=lambda message: True)
+def reply(message):
+    bot.reply_to(message, "Commands देखने के लिए /help लिखें।")
+
+
+@app.get("/")
+def home():
+    return jsonify({
+        "status": "ok",
+        "bot": "Royal Earning AI"
+    })
+
+
+@app.post(WEBHOOK_PATH)
+def webhook():
+    supplied = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if not hmac.compare_digest(supplied, SECRET):
+        abort(403)
+
+    data = request.get_json(silent=True)
+    if data is None:
+        abort(400)
+
+    try:
+        update = telebot.types.Update.de_json(data)
+        bot.process_new_updates([update])
+        return jsonify({"ok": True})
+
+    except Exception:
+        logger.exception("Telegram update failed")
+        return jsonify({"ok": False}), 500
+
+
+if BASE_URL.startswith("https://"):
+    bot.set_webhook(
+        url=BASE_URL + WEBHOOK_PATH,
+        secret_token=SECRET,
+    )
