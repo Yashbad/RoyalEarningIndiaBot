@@ -225,7 +225,8 @@ def generate_ai(prompt):
                 continue
             return "Gemini से कनेक्शन नहीं हो पाया।"
 
-    return "Gemini अभी उपलब्ध नहीं है।"
+    return "Gemini अभी उपलब्ध नहीं है।" 
+    
     def clean_wordpress_html(content):
     if not content:
         return ""
