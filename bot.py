@@ -523,7 +523,7 @@ def wordpress_callback():
         except Exception:
             logger.exception("Could not notify Telegram user")
         return "WordPress connection failed. Return to Telegram.", 500
-        @bot.message_handler(commands=["deals"])
+@bot.message_handler(commands=["deals"])
 def deals_command(message):
     keyboard = InlineKeyboardMarkup(row_width=2)
     for key, title in DEAL_CATEGORIES.items():
