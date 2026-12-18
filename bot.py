@@ -261,69 +261,72 @@ def get_wp_connection(user_id):
     return rows[0] if rows else None
 
 
+
 def clean_wordpress_html(content):
-    """Convert Markdown text to basic HTML for WordPress."""
+    """Clean Markdown and convert article text into WordPress HTML."""
+    content = str(content or "").strip()
+
+    # Remove Markdown code fences
+    content = re.sub(r"```(?:html|markdown)?", "", content, flags=re.I)
+    content = content.replace("```", "")
+
+    # Remove AI introduction and title/meta description lines
     content = re.sub(
-        r"^\s*```(?:html|markdown)?\s*|\s*```\s*$",
+        r"(?im)^\s*(?:यहाँ .*?(?:लेख|आर्टिकल).*|Title\s*:.*|Meta Description\s*:.*)\s*$",
         "",
-        content.strip(),
-        flags=re.I
+        content
     )
 
-    # AI ने पहले से HTML दिया है तो उसे जस का तस रखें।
-    if re.search(r"<(h[1-6]|p|ul|ol|li|div)\b", content, re.I):
-        return content
+    # Remove horizontal separators
+    content = re.sub(r"(?m)^\s*[-_]{3,}\s*$", "", content)
 
-    blocks = re.split(r"\n\s*\n", content)
+    # Convert Markdown headings, including headings inside paragraph tags
+    content = re.sub(
+        r"(?im)^\s*#{1,6}\s*(.+?)\s*$",
+        r"<h2>\1</h2>",
+        content
+    )
+    content = re.sub(
+        r"(?i)<p>\s*<h2>(.*?)</h2>\s*</p>",
+        r"<h2>\1</h2>",
+        content
+    )
+
+    # Convert bold and italic
+    content = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", content)
+    content = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", content)
+
+    # Convert Markdown bullet lists
+    lines = content.splitlines()
     output = []
+    list_items = []
 
-    for block in blocks:
-        block = block.strip()
-        if not block:
+    for line in lines:
+        line = line.strip()
+        if not line:
             continue
 
-        lines = block.splitlines()
-
-        if all(re.match(r"^\s*[-*]\s+", line) for line in lines):
-            items = []
-            for line in lines:
-                item = re.sub(r"^\s*[-*]\s+", "", line).strip()
-                item = re.sub(
-                    r"\*\*(.+?)\*\*", r"<strong>\1</strong>", item
-                )
-                items.append("<li>" + item + "</li>")
-            output.append("<ul>" + "".join(items) + "</ul>")
+        if re.match(r"^[-*]\s+", line):
+            item = re.sub(r"^[-*]\s+", "", line)
+            list_items.append("<li>" + item + "</li>")
             continue
 
-        converted = []
-        for line in lines:
-            line = line.strip()
-            heading = re.match(r"^(#{1,4})\s+(.+)$", line)
+        if list_items:
+            output.append("<ul>" + "".join(list_items) + "</ul>")
+            list_items = []
 
-            if heading:
-                level = min(len(heading.group(1)) + 1, 4)
-                converted.append(
-                    "<h" + str(level) + ">" +
-                    heading.group(2) +
-                    "</h" + str(level) + ">"
-                )
-            else:
-                line = re.sub(
-                    r"\*\*(.+?)\*\*", r"<strong>\1</strong>", line
-                )
-                line = re.sub(
-                    r"(?<!\*)\*([^*]+)\*(?!\*)",
-                    r"<em>\1</em>",
-                    line
-                )
-                converted.append(line)
-
-        if len(converted) == 1 and converted[0].startswith("<h"):
-            output.append(converted[0])
+        if re.match(r"^<h[1-6]>", line, re.I):
+            output.append(line)
+        elif re.match(r"^<(p|ul|ol|li|div)\b", line, re.I):
+            output.append(line)
         else:
-            output.append("<p>" + " ".join(converted) + "</p>")
+            output.append("<p>" + line + "</p>")
+
+    if list_items:
+        output.append("<ul>" + "".join(list_items) + "</ul>")
 
     return "\n".join(output)
+    
 
 
 def create_wp_draft(user_id, title, content):
