@@ -734,7 +734,7 @@ def handle_content_approval(call):
         call.message.chat.id,
         "✅ Content Approved!\nअभी Publish नहीं किया गया है।"
     )
-    @bot.message_handler(commands=["wordpress"])
+@bot.message_handler(commands=["wordpress"])
 def wordpress_command(message):
     start_content(message, "wordpress")
 
