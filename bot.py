@@ -438,6 +438,8 @@ def approval_command(message):
 
 @bot.message_handler(commands=["wordpress_connect"])
 def wordpress_connect(message):
+    if not require_bot_owner(message):
+        return
     if not WP_CLIENT_ID or not WP_CLIENT_SECRET:
         bot.reply_to(message, "WordPress App credentials सेट नहीं हैं।")
         return
@@ -746,16 +748,22 @@ def handle_content_approval(call):
     )
 @bot.message_handler(commands=["wordpress"])
 def wordpress_command(message):
+    if not require_bot_owner(message):
+        return
     start_content(message, "wordpress")
 
 
 @bot.message_handler(commands=["instagram"])
 def instagram_command(message):
+    if not require_bot_owner(message):
+        return
     start_content(message, "instagram")
 
 
 @bot.message_handler(commands=["youtube"])
 def youtube_command(message):
+    if not require_bot_owner(message):
+        return
     start_content(message, "youtube")
 
 
