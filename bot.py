@@ -326,6 +326,25 @@ def get_wp_connection(user_id):
     return rows[0] if rows else None
 
 
+def extract_wordpress_title(topic, content):
+    """Use the article's own heading as the WordPress title when available."""
+    text = html.unescape(content or "")
+    text = re.sub(r"^\s*```(?:html|markdown)?\s*$", "", text, flags=re.I | re.M)
+    patterns = [
+        r"^\s*Title\s*:\s*(.+?)\s*$",
+        r"^\s*#\s+(.+?)\s*$",
+        r"^\s*<h1[^>]*>(.*?)</h1>\s*$",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.I | re.M)
+        if match:
+            title = re.sub(r"<[^>]+>", "", match.group(1)).strip().strip("*# ")
+            if title:
+                body = text[:match.start()] + text[match.end():]
+                return title[:250], body.strip()
+    return (topic or "WordPress Article")[:250], content
+
+
 def create_wp_draft(user_id, title, content):
     connection = get_wp_connection(user_id)
     if not connection:
@@ -701,10 +720,14 @@ def handle_content_approval(call):
                 )
                 return
 
-            draft = create_wp_draft(
-                call.from_user.id,
+            article_title, article_body = extract_wordpress_title(
                 item["topic"],
                 item["content"],
+            )
+            draft = create_wp_draft(
+                call.from_user.id,
+                article_title,
+                article_body,
             )
 
             update_approval(approval_id, "approved")
