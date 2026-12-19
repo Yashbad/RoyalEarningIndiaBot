@@ -35,6 +35,15 @@ if not SUPABASE_URL or not SUPABASE_KEY:
 
 bot = telebot.TeleBot(TOKEN, threaded=False)
 app = Flask(__name__)
+def is_bot_owner(user_id):
+    return int(user_id) == BOT_OWNER_ID
+
+
+def require_bot_owner(message):
+    if not is_bot_owner(message.from_user.id):
+        bot.reply_to(message, "⛔ यह Bot केवल Owner के लिए है।")
+        return False
+    return True
 
 BASE_URL = (
     os.environ.get("APP_URL")
