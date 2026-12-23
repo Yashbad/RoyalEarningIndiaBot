@@ -792,6 +792,21 @@ def youtube_command(message):
     start_content(message, "youtube")
 
 
+@bot.message_handler(commands=["stocks", "scan"])
+def demon_stock_scan_command(message):
+    if not require_bot_owner(message):
+        return
+    bot.reply_to(message, "👹 DEMON STOCK AI scan शुरू हो रहा है...")
+    try:
+        from demon_stock_ai import build_report
+        report = build_report()
+        for i in range(0, len(report), 3900):
+            bot.send_message(message.chat.id, report[i:i + 3900])
+    except Exception:
+        logger.exception("DEMON STOCK AI scan failed")
+        bot.reply_to(message, "Scan पूरा नहीं हो पाया। Market-data availability और Render logs जाँचें।")
+
+
 @bot.message_handler(func=lambda message: True)
 def reply(message):
     bot.reply_to(message, "Commands देखने के लिए /help लिखें।")
@@ -827,21 +842,6 @@ def webhook():
         logger.exception("Telegram update failed")
         return jsonify({"ok": False}), 500
 
-
-
-@bot.message_handler(commands=["stocks", "scan"])
-def demon_stock_scan_command(message):
-    if not require_bot_owner(message):
-        return
-    bot.reply_to(message, "👹 DEMON STOCK AI scan शुरू हो रहा है...")
-    try:
-        from demon_stock_ai import build_report
-        report = build_report()
-        for i in range(0, len(report), 3900):
-            bot.send_message(message.chat.id, report[i:i + 3900])
-    except Exception:
-        logger.exception("DEMON STOCK AI scan failed")
-        bot.reply_to(message, "Scan पूरा नहीं हो पाया। Market-data availability और Render logs जाँचें।")
 
 if BASE_URL.startswith("https://"):
     bot.set_webhook(
