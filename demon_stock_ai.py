@@ -254,7 +254,7 @@ def scan_watchlist():
     return market, rows, errors
 
 
-def build_report():
+def build_report(include_data=False):
     market, rows, errors = scan_watchlist()
     candidates = [x for x in rows if x["status"] == "RESEARCH CANDIDATE"]
     lines = [
@@ -288,4 +288,7 @@ def build_report():
     if errors:
         lines.extend(["Data gaps:", *errors[:8], ""])
     lines.append("Paper-trade first. Verify current price, liquidity, corporate news, results and charges independently.")
-    return "\n".join(lines)
+    report = "\n".join(lines)
+    if include_data:
+        return report, market, rows
+    return report
