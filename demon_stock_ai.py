@@ -277,7 +277,7 @@ def build_report():
         lines.extend([
             f"{x['symbol']} | {x['status']} | Score {x['score']}/100",
             f"Price ₹{x['price']:.2f} | RSI {x['rsi']:.1f} | Volume {x['vol_ratio']:.2f}x",
-            f"Avg traded value ₹{x['turnover_cr']:.1f}cr/day | 1M relative strength {x['relative_1m_pct']:+.1f}%",
+            (f"Avg traded value ₹{x['turnover_cr']:.1f}cr/day | 1M relative strength {x['relative_1m_pct']:+.1f}%" if x["relative_1m_pct"] is not None else f"Avg traded value ₹{x['turnover_cr']:.1f}cr/day | Relative strength unavailable"),
             f"ATR {x['atr_pct']:.1f}% | Data date {x['data_date']} | Market {x['market']}",
             f"Illustrative ATR references: stop ₹{x['stop_ref']:.2f} | target ₹{x['target_ref']:.2f}",
             "Checks: " + (", ".join(x["checks"]) if x["checks"] else "none"),
