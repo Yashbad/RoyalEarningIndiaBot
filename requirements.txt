@@ -1,4 +1,4 @@
 pyTelegramBotAPI
 Flask
 gunicorn
-requests
+requests\nyfinance>=0.2.54\npandas>=2.2.0\n
