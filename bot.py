@@ -420,7 +420,9 @@ def help_command(message):
         "/wordpress_connect - WordPress जोड़ें\n"
         "/instagram - AI Reel Script\n"
         "/youtube - AI Video Script\n"
-        "/approval - Approval की जानकारी"
+        "/approval - Approval की जानकारी\n"
+        "/stocks - Stock Market Scanner\n"
+        "/scan - NSE Stocks Scan"
     )
 
 
