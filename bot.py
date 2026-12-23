@@ -56,6 +56,7 @@ WP_CALLBACK = "/wordpress/callback"
 SECRET = hashlib.sha256(TOKEN.encode()).hexdigest()
 
 APPROVAL_URL = SUPABASE_URL + "/rest/v1/approval"
+PAPER_TRADES_URL = SUPABASE_URL + "/rest/v1/demon_paper_trades"
 WP_CONNECTIONS_URL = SUPABASE_URL + "/rest/v1/wordpress_connections"
 
 DEAL_CATEGORIES = {
@@ -148,6 +149,53 @@ def update_approval(approval_id, status):
         timeout=20,
     )
     response.raise_for_status()
+
+
+def save_paper_candidates(rows):
+    """Idempotently record passing scan candidates; no assumed entry fill."""
+    saved = 0
+    for row in rows:
+        if row.get("status") != "RESEARCH CANDIDATE":
+            continue
+        signal_date = time.strftime("%Y-%m-%d", time.strptime(row["data_date"], "%d-%b-%Y"))
+        payload = {
+            "signal_key": row["symbol"] + ":" + signal_date,
+            "symbol": row["symbol"],
+            "signal_date": signal_date,
+            "score": int(row["score"]),
+            "market_regime": row["market"],
+            "data_source": "Yahoo Finance",
+            "signal_close": row["price"],
+            "planned_stop": row["stop_ref"],
+            "planned_target": row["target_ref"],
+            "status": "PENDING_ENTRY",
+            "snapshot": row,
+        }
+        response = requests.post(
+            PAPER_TRADES_URL,
+            headers=db_headers("resolution=ignore-duplicates,return=minimal"),
+            params={"on_conflict": "signal_key"},
+            json=payload,
+            timeout=20,
+        )
+        response.raise_for_status()
+        saved += 1
+    return saved
+
+
+def get_paper_summary():
+    response = requests.get(
+        PAPER_TRADES_URL,
+        headers=db_headers(),
+        params={
+            "select": "symbol,signal_date,score,status,signal_close,planned_stop,planned_target,entry_price,entry_date,exit_price,exit_date,gross_pnl_pct,net_pnl_pct,exit_reason",
+            "order": "signal_date.desc",
+            "limit": "30",
+        },
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.json()
 
 
 def generate_ai(prompt):
@@ -422,7 +470,8 @@ def help_command(message):
         "/youtube - AI Video Script\n"
         "/approval - Approval की जानकारी\n"
         "/stocks - Stock Market Scanner\n"
-        "/scan - NSE Stocks Scan"
+        "/scan - NSE Stocks Scan\n"
+        "/paper - Paper Trading Ledger"
     )
 
 
@@ -799,12 +848,41 @@ def demon_stock_scan_command(message):
     bot.reply_to(message, "👹 DEMON STOCK AI scan शुरू हो रहा है...")
     try:
         from demon_stock_ai import build_report
-        report = build_report()
+        report, market, rows = build_report(include_data=True)
+        saved = save_paper_candidates(rows)
+        report += "\n\n🧪 Paper ledger: " + str(saved) + " candidate(s) processed; qualifying signals stored once as PENDING_ENTRY."
+        report += "\nNo entry is assumed at signal-day close. Next-session entry and exit tracking need a later verified price check."
         for i in range(0, len(report), 3900):
             bot.send_message(message.chat.id, report[i:i + 3900])
     except Exception:
         logger.exception("DEMON STOCK AI scan failed")
         bot.reply_to(message, "Scan पूरा नहीं हो पाया। Market-data availability और Render logs जाँचें।")
+
+
+@bot.message_handler(commands=["paper"])
+def paper_command(message):
+    if not require_bot_owner(message):
+        return
+    try:
+        rows = get_paper_summary()
+        if not rows:
+            bot.reply_to(message, "🧪 Paper ledger खाली है। पहले /stocks चलाएँ।")
+            return
+        lines = ["🧪 DEMON PAPER LEDGER — latest 30", "PENDING_ENTRY = entry not yet confirmed; no live trades."]
+        for row in rows:
+            lines.append(
+                f"{row['symbol']} | {row['signal_date']} | Score {row['score']} | {row['status']} | Close ₹{float(row['signal_close']):.2f} | Stop ₹{float(row['planned_stop']):.2f} | Target ₹{float(row['planned_target']):.2f}"
+            )
+            if row.get("entry_price") is not None:
+                lines.append(f"Entry ₹{float(row['entry_price']):.2f} on {row.get('entry_date')}")
+            if row.get("exit_price") is not None:
+                lines.append(f"Exit ₹{float(row['exit_price']):.2f} | Gross {row.get('gross_pnl_pct')}% | Net {row.get('net_pnl_pct')}%")
+        output = "\n".join(lines)
+        for i in range(0, len(output), 3900):
+            bot.send_message(message.chat.id, output[i:i + 3900])
+    except Exception:
+        logger.exception("Paper ledger read failed")
+        bot.reply_to(message, "Paper ledger पढ़ने में समस्या आई।")
 
 
 @bot.message_handler(func=lambda message: True)
