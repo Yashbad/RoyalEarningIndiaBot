@@ -56,7 +56,7 @@ def _market_context():
         ))
         close = idx.get("Close", pd.Series(dtype=float)).dropna()
         if len(close) < 50:
-            return {"state": "UNKNOWN", "above_ema20": None, "above_sma50": None}
+            return {"state": "UNKNOWN", "above_ema20": None, "above_sma50": None, "bench_ret_1m": None}
         ema20 = close.ewm(span=20, adjust=False).mean().iloc[-1]
         sma50 = close.rolling(50).mean().iloc[-1]
         price = close.iloc[-1]
@@ -66,14 +66,16 @@ def _market_context():
             state = "RISK-OFF"
         else:
             state = "MIXED"
+        bench_ret_1m = _finite(price / close.iloc[-21] - 1) if len(close) >= 21 else None
         return {
             "state": state,
             "above_ema20": bool(price > ema20),
             "above_sma50": bool(ema20 > sma50),
+            "bench_ret_1m": bench_ret_1m,
         }
     except Exception:
         log.exception("Nifty market context unavailable")
-        return {"state": "UNKNOWN", "above_ema20": None, "above_sma50": None}
+        return {"state": "UNKNOWN", "above_ema20": None, "above_sma50": None, "bench_ret_1m": None}
 
 
 def _score_symbol(symbol, market):
@@ -114,20 +116,8 @@ def _score_symbol(symbol, market):
     ret_1m = _finite(price / close.iloc[-21] - 1) if len(close) >= 21 else 0
     ret_3m = _finite(price / close.iloc[-63] - 1) if len(close) >= 63 else 0
 
-    bench_ret_1m = 0.0
-    # Relative strength is computed against the Nifty only when benchmark data is available.
-    try:
-        b = _flat_frame(yf.download(
-            BENCHMARK, period="6mo", interval="1d", auto_adjust=True,
-            progress=False, threads=False,
-        ))
-        bc = b.get("Close", pd.Series(dtype=float)).dropna()
-        if len(bc) >= 21:
-            bench_ret_1m = _finite(bc.iloc[-1] / bc.iloc[-21] - 1)
-    except Exception:
-        log.exception("Relative-strength benchmark unavailable")
-
-    relative_1m = ret_1m - bench_ret_1m
+    bench_ret_1m = market.get("bench_ret_1m")
+    relative_1m = (ret_1m - bench_ret_1m) if bench_ret_1m is not None else None
     tr = pd.concat([
         high - low,
         (high - prev_close).abs(),
@@ -167,12 +157,14 @@ def _score_symbol(symbol, market):
         checks.append("positive 1M momentum")
 
     # Relative strength: 15 points
-    if relative_1m > 0.03:
+    if relative_1m is not None and relative_1m > 0.03:
         score += 15
         checks.append("outperforming Nifty by >3% (1M)")
-    elif relative_1m > 0:
+    elif relative_1m is not None and relative_1m > 0:
         score += 8
         checks.append("outperforming Nifty (1M)")
+    elif relative_1m is None:
+        risks.append("Nifty benchmark unavailable; relative strength unscored")
 
     # Volume confirmation: 10 points
     if vol_ratio >= 1.5:
@@ -232,7 +224,7 @@ def _score_symbol(symbol, market):
         "vol_ratio": vol_ratio,
         "turnover_cr": avg_turnover,
         "ret_1m_pct": ret_1m * 100,
-        "relative_1m_pct": relative_1m * 100,
+        "relative_1m_pct": relative_1m * 100 if relative_1m is not None else None,
         "atr_pct": atr_pct * 100,
         "stop_ref": max(0.01, price - 1.5 * atr),
         "target_ref": price + 2 * atr,
@@ -258,7 +250,7 @@ def scan_watchlist():
         except Exception as exc:
             log.exception("Scan failed for %s", symbol)
             errors.append(f"{symbol.replace('.NS', '')}: scan error ({type(exc).__name__})")
-    rows.sort(key=lambda x: (x["status"] == "RESEARCH CANDIDATE", x["score"], x["relative_1m_pct"]), reverse=True)
+    rows.sort(key=lambda x: (x["status"] == "RESEARCH CANDIDATE", x["score"], x["relative_1m_pct"] if x["relative_1m_pct"] is not None else -999), reverse=True)
     return market, rows, errors
 
 
