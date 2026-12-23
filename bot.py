@@ -826,6 +826,21 @@ def webhook():
         return jsonify({"ok": False}), 500
 
 
+
+@bot.message_handler(commands=["stocks", "scan"])
+def demon_stock_scan_command(message):
+    if not require_bot_owner(message):
+        return
+    bot.reply_to(message, "👹 DEMON STOCK AI scan शुरू हो रहा है...")
+    try:
+        from demon_stock_ai import build_report
+        report = build_report()
+        for i in range(0, len(report), 3900):
+            bot.send_message(message.chat.id, report[i:i + 3900])
+    except Exception:
+        logger.exception("DEMON STOCK AI scan failed")
+        bot.reply_to(message, "Scan पूरा नहीं हो पाया। Market-data availability और Render logs जाँचें।")
+
 if BASE_URL.startswith("https://"):
     bot.set_webhook(
         url=BASE_URL + WEBHOOK_PATH,
